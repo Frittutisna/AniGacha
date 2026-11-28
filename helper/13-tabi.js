@@ -711,11 +711,7 @@ function tabiRender() {
             const mapsUrl       = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${curStationName} Station, Japan`)}`;
             const stationLink   = `<a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="underline decoration-dotted underline-offset-2 hover:opacity-80"> ${escapeHTML(curStationName)} Station</a>`;
 
-            summaryEl.innerHTML = maxWon
-                ? `Reached the end of your Tabi! (★ ${dailyEarned})`
-                : dow === 0
-                    ? `Tabi ended at ${stationLink} after ${tabiState.laps} laps (★ ${dailyEarned})`
-                    : `Tabi ended at ${stationLink} (★ ${dailyEarned})`;
+            summaryEl.innerHTML = maxWon ? `Reached the end of your Tabi! (★ ${dailyEarned})` : `Tabi ended at ${stationLink} (★ ${dailyEarned})`;
         } else {
             document.getElementById("tabi-start-wrap").classList.remove("hidden");
 
@@ -1136,27 +1132,26 @@ document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) =>
 function tabiBuildShareText() {
     tabiEnsureLocalState();
 
-    const playerLine    = currentUser ? (displayName || discordName || "Account") : "Guest Account";
+    let totalStations   = Number(tabiState.station) || 0;
+    let target          = 20;
+    let bracket         = `(${totalStations}/${target})`;
+    const playerLine    = currentUser ? (displayName || discordName) : "Guest";
     const jstDate       = tabiState.date;
     const dow           = tabiGetJstDow(jstDate);
     const moves         = (tabiState.answers || []).map(a => String(Number(a.stationsMoved) || 0)).join("-");
     const siteUrl       = "https://frittutisna.github.io/AniGacha";
-
-    if (dow === 0) {
-        const laps          = Number(tabiState.laps) || 0;
-        const lapPlural     = laps === 1 ? "" : "s";
-        const direction     = tabiState.station < 15 ? "past" : "from";
-        const distFromTokyo = Math.min(tabiState.station, 30 - tabiState.station);
-        const distPlural    = distFromTokyo === 1 ? "" : "s";
-
-        return [playerLine, `AniGacha-Tabi: ${jstDate}`, `${laps} lap${lapPlural}, ${distFromTokyo} station${distPlural} ${direction} Tokyo Station`, moves, siteUrl].join("\n");
-    }
-
     const cfg           = SCHEDULE[dow];
-    const totalStations = Number(tabiState.station) || 0;
     const stationName   = cfg.stations[totalStations] || "Tokyo";
 
-    return [playerLine, `AniGacha-Tabi: ${jstDate}`, `${stationName} (${totalStations}/20): ${moves}`, siteUrl].join("\n");
+    if (dow === 0) {
+        const laps = Number(tabiState.laps) || 0;
+        totalStations += laps * 30;
+
+        target  = 150;
+        bracket = `(${laps}/5, ${totalStations}/${target})`
+    }
+
+    return [`Account: ${playerLine}`, `AniGacha-Tabi: ${jstDate}`, `${stationName} ${bracket}: ${moves}`, siteUrl].join("\n");
 }
 
 document.getElementById("tabi-share-btn")?.addEventListener("click", async () => {
