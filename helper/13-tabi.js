@@ -89,7 +89,7 @@ const SCHEDULE = {
     0: {route: "Loop",  stations: LOOP_STATIONS,    qCount: 6, maxStep: 30}
 };
 
-const TIME_LIMIT                = 20;
+const TIME_LIMIT                = 30;
 let tabiState                   = null;
 let tabiWeeklyState             = null;
 let tabiAnimeCatalog            = [];
@@ -719,7 +719,7 @@ function tabiRender() {
             const rulesPill     = document.getElementById("tabi-rules-pill");
 
             if (rulesPill) {
-                const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n20 seconds per question\n5 perfect days in a week awards ★ 120";
+                const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30 seconds per question\n5 perfect days in a week awards ★ 120";
 
                 rulesPill.setAttribute      ("data-tooltip", rulesText);
                 rulesPill.removeAttribute   ("title");
