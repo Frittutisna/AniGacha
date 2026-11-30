@@ -528,6 +528,7 @@ function applyDailyBanners(dailyBanners) {
     lastDailyBannersPayload = dailyBanners;
     activeDailyJstDate      = dailyBanners.jstDate;
     const isLinked          = Boolean(anilistUsername);
+    const firstCat          = dailyBanners.activeCategories[0] || null;
     const secondCat         = dailyBanners.activeCategories[1] || null;
 
     if (!isLinked) listBannerShowingThemed = false;
@@ -548,7 +549,8 @@ function applyDailyBanners(dailyBanners) {
             return;
         }
 
-        cardEl.classList.remove("hidden");
+        cardEl.classList.remove ("hidden", "order-2", "order-4");
+        cardEl.classList.add    (key === firstCat ? "order-2" : "order-4");
 
         if (flipEl) {
             const showFlip = isLinked && listBannerShowingThemed && key === secondCat;
