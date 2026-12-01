@@ -1,4 +1,4 @@
-# AniGacha v0.b.5-beta
+# AniGacha v0.b.6-beta
 
 **AniGacha** is an anime character gacha website with AMQ, Casino, and Tabi side-games built with static client-side hydration, a full in-memory guest simulation mode, and a server-authoritative Supabase Edge Function backed by Discord OAuth and AniList GraphQL integration
 
@@ -6,6 +6,7 @@
 1. Increased Tabi timer from 20 to 30
 2. Changed Tabi era tag (Early-2010s to 2010-2014, etc)
 3. Showed prompts and character source anime in Tabi step log
+4. Changed Tabi prompt requirement from 25 total possible answers to 5/1 in-tier possible answers
 
 ## Table of Contents
 

@@ -313,23 +313,58 @@ function tabiGetPromptCriteria(p) {
     return criteria;
 }
 
-function tabiHasEnoughMatches(prompt, minMatches = 25) {
-    let count = 0;
+function tabiGetMovementTier(idx, totalCount, maxStep) {
+    const rankRatio     = idx >= 0 ? (idx / Math.max(1, totalCount - 1)) : 0;
+    const curvedRatio   = Math.pow(rankRatio, 0.5);
+
+    return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
+}
+
+function tabiHasEnoughMatches(prompt, maxStep = 5, minPerTier = 5) {
+    const tierCounts    = new Array(maxStep + 1).fill(0);
+    let satisfiedTiers  = 0;
+
+    const recordTier = (tier) => {
+        if (tierCounts[tier] < minPerTier) {
+            tierCounts[tier] += 1;
+
+            if (tierCounts[tier] === minPerTier) {
+                satisfiedTiers += 1;
+                if (satisfiedTiers === maxStep) return true;
+            }
+        }
+
+        return false;
+    };
 
     if (prompt.kind === "PERSON") {
-        for (let i = 0; i < characterPool.length; i++) {
-            if (tabiCheckPromptCandidate(prompt, characterPool[i].uniqueKey) && ++count >= minMatches) return true;
+        const totalChars = characterPool.length;
+
+        for (let i = 0; i < totalChars; i++) {
+            if (tabiCheckPromptCandidate(prompt, characterPool[i].uniqueKey)) {
+                const tier = tabiGetMovementTier(i, totalChars, maxStep);
+                if (recordTier(tier)) return true;
+            }
         }
     } else {
-        for (let i = 0; i < tabiAnimeCatalog.length; i++) {
-            if (tabiCheckPromptCandidate(prompt, tabiAnimeCatalog[i].animeId) && ++count >= minMatches) return true;
+        const totalAnimes = tabiAnimeCatalog.length;
+
+        for (let i = 0; i < totalAnimes; i++) {
+            const anime = tabiAnimeCatalog[i];
+
+            if (tabiCheckPromptCandidate(prompt, anime.animeId)) {
+                const rankIdx   = anime.animeRankIdx ?? i;
+                const tier      = tabiGetMovementTier(rankIdx, totalAnimes, maxStep);
+
+                if (recordTier(tier)) return true;
+            }
         }
     }
 
     return false;
 }
 
-function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria) {
+function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria, maxStep = 5, minPerTier = 5) {
     const isUnused = (_, sig, criteria) => !usedSignatures.has(sig) && !criteria.some(c => usedCriteria.has(c));
 
     const recordUsed = (sig, criteria) => {
@@ -337,7 +372,7 @@ function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria) {
         for (const c of criteria) usedCriteria.add(c);
     };
 
-    for (let attempt = 0; attempt < 50; attempt++) {
+    for (let attempt = 0; attempt < 100; attempt++) {
         const fn        = builders[Math.floor(rng() * builders.length)];
         const candidate = fn();
 
@@ -348,7 +383,7 @@ function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria) {
 
         if (!isUnused(candidate, sig, criteria)) continue;
 
-        if (tabiHasEnoughMatches(candidate, 25)) {
+        if (tabiHasEnoughMatches(candidate, maxStep, minPerTier)) {
             recordUsed(sig, criteria);
             return candidate;
         }
@@ -462,7 +497,7 @@ function tabiGetDailyPrompts(jstDate) {
                 const chosenBucketIdx   = pick(eligibleIndices);
                 lastBucketIdx           = chosenBucketIdx;
 
-                prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria));
+                prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria, cfg.maxStep, dow === 0 ? 1 : 5));
             }
         } else {
             const singleBuilders = [
@@ -499,7 +534,7 @@ function tabiGetDailyPrompts(jstDate) {
                 const chosenBucketIdx   = pick(eligibleIndices);
                 lastBucketIdx           = chosenBucketIdx;
 
-                prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria));
+                prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria, cfg.maxStep, dow === 0 ? 1 : 5));
             }
         }
     }

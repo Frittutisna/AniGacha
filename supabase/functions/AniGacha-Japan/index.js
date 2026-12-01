@@ -1795,17 +1795,54 @@ serve(async (req) => {
                 return criteria;
             };
 
-            const hasEnoughMatches = (prompt, minMatches = 25) => {
-                let count = 0;
+            const getMovementTier = (idx, totalCount, maxStep) => {
+                const rankRatio     = idx >= 0 ? (idx / Math.max(1, totalCount - 1)) : 0;
+                const curvedRatio   = Math.pow(rankRatio, 0.5);
+
+                return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
+            };
+
+            const hasEnoughMatches = (prompt, minPerTier = (dow === 0 ? 1 : 5)) => {
+                const tierCounts    = new Array(cfg.maxStep + 1).fill(0);
+                let satisfiedTiers  = 0;
+
+                const recordTier = (tier) => {
+                    if (tierCounts[tier] < minPerTier) {
+                        tierCounts[tier] += 1;
+
+                        if (tierCounts[tier] === minPerTier) {
+                            satisfiedTiers += 1;
+                            if (satisfiedTiers === cfg.maxStep) return true;
+                        }
+                    }
+
+                    return false;
+                };
 
                 if (prompt.kind === "PERSON") {
+                    const totalChars = gameData.charList.length;
+
                     for (const c of gameData.charMap.values()) {
-                        if (checkPromptRule(prompt, c, c.charIdx) && ++count >= minMatches) return true;
+                        if (checkPromptRule(prompt, c, c.charIdx)) {
+                            const tier = getMovementTier(c.charIdx, totalChars, cfg.maxStep);
+                            if (recordTier(tier)) return true;
+                        }
                     }
                 } else {
-                    for (const [, keysForAnime] of gameData.animeToCharKeys.entries()) {
+                    const totalAnimes   = Math.max(1, gameData.animeRankMap.size);
+                    let animeIdx        = 0;
+
+                    for (const [animeId, keysForAnime] of gameData.animeToCharKeys.entries()) {
                         const repChar = gameData.charMap.get(keysForAnime[0]);
-                        if (repChar && checkPromptRule(prompt, repChar, repChar.charIdx) && ++count >= minMatches) return true;
+
+                        if (repChar && checkPromptRule(prompt, repChar, repChar.charIdx)) {
+                            const rankIdx   = gameData.animeRankMap.get(animeId) ?? animeIdx;
+                            const tier      = getMovementTier(rankIdx, totalAnimes, cfg.maxStep);
+
+                            if (recordTier(tier)) return true;
+                        }
+
+                        animeIdx += 1;
                     }
                 }
 
@@ -1813,14 +1850,15 @@ serve(async (req) => {
             };
 
             const pickValidPrompt = (builders, usedSignatures, usedCriteria) => {
-                const isUnused = (_, sig, criteria) => !usedSignatures.has(sig) && !criteria.some(c => usedCriteria.has(c));
+                const isUnused      = (_, sig, criteria) => !usedSignatures.has(sig) && !criteria.some(c => usedCriteria.has(c));
+                const minPerTier    = dow === 0 ? 1 : 5;
 
                 const recordUsed = (sig, criteria) => {
                     usedSignatures.add(sig);
                     for (const c of criteria) usedCriteria.add(c);
                 };
 
-                for (let attempt = 0; attempt < 50; attempt++) {
+                for (let attempt = 0; attempt < 100; attempt++) {
                     const fn        = builders[Math.floor(rng() * builders.length)];
                     const candidate = fn();
 
@@ -1831,7 +1869,7 @@ serve(async (req) => {
 
                     if (!isUnused(candidate, sig, criteria)) continue;
 
-                    if (hasEnoughMatches(candidate, 25)) {
+                    if (hasEnoughMatches(candidate, minPerTier)) {
                         recordUsed(sig, criteria);
                         return candidate;
                     }
