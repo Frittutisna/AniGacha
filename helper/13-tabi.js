@@ -102,6 +102,31 @@ let tabiFilteredSuggestions     = [];
 let tabiSuggestionIndex         = -1;
 let tabiRenderedSugCount        = 0;
 const TABI_SUG_BATCH_SIZE       = 50;
+const tabiExpandedQuestionLogs  = new Set();
+
+function tabiShuffleWithSeed(items, seedStr) {
+    const arr = items.slice();
+    const rng = tabiMulberry32(tabiHashSeed(seedStr));
+
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+
+    return arr;
+}
+
+function tabiFormatTierAnswers(items, maxShown = 5, shuffleSeed = "") {
+    if (!Array.isArray(items) || items.length === 0) return null;
+
+    const ordered   = shuffleSeed   ? tabiShuffleWithSeed(items, shuffleSeed)                                               : items;
+    const extraCnt  = ordered.length - maxShown;
+    const parts     = extraCnt > 0  ? [...ordered.slice(0, maxShown).map(escapeHTML), escapeHTML(`and ${extraCnt} more`)]   : ordered.map(escapeHTML);
+
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+                            return `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+}
 
 function tabiIsLexicalPrompt(prompt) {
     if (!prompt) return false;
@@ -315,7 +340,7 @@ function tabiGetPromptCriteria(p) {
 
 function tabiGetMovementTier(idx, totalCount, maxStep) {
     const rankRatio     = idx >= 0 ? (idx / Math.max(1, totalCount - 1)) : 0;
-    const curvedRatio   = Math.pow(rankRatio, 0.5);
+    const curvedRatio   = Math.pow(rankRatio, 0.75);
 
     return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
 }
@@ -362,6 +387,67 @@ function tabiHasEnoughMatches(prompt, maxStep = 5, minPerTier = 5) {
     }
 
     return false;
+}
+
+function tabiMatchesSingleLexicalPrompt(str, prompt) {
+    const text = String(str || "").trim();
+
+    if (!text || !prompt)                   return false;
+    if (prompt.rule === "LEX_STARTS_ENDS")  return tabiFirstAlpha(text) === prompt.lexVal && tabiLastAlpha(text) === prompt.lexVal2;
+                                            return tabiCheckLexicalRule([text], prompt.lexRule, prompt.lexVal);
+}
+
+function tabiResolveAnimeTitleForPrompt(anime, prompt, lang = titleLang) {
+    const fallback = lang === "EN" ? (anime?.english || anime?.romaji || anime?.animeId || "") : (anime?.romaji || anime?.english || anime?.animeId || "");
+    if (!anime || !tabiIsLexicalPrompt(prompt)) return fallback;
+
+    const preferred = lang === "EN" ? anime.english : anime.romaji;
+    const secondary = lang === "EN" ? anime.romaji  : anime.english;
+
+    if (tabiMatchesSingleLexicalPrompt(preferred, prompt)) return preferred.trim();
+    if (tabiMatchesSingleLexicalPrompt(secondary, prompt)) return secondary.trim();
+
+    return fallback;
+}
+
+function tabiGetAnswersByTier(prompt, maxStep = 5) {
+    if (!prompt)                                                            return [];
+    if (prompt._answersByTier && prompt._answersByTierLang === titleLang)   return prompt._answersByTier;
+
+    const tiers = Array.from({length: maxStep}, () => []);
+
+    if (prompt.kind === "PERSON") {
+        const totalChars = characterPool.length;
+
+        for (let i = 0; i < totalChars; i++) {
+            const c = characterPool[i];
+
+            if (tabiCheckPromptCandidate(prompt, c.uniqueKey)) {
+                const tier = tabiGetMovementTier(i, totalChars, maxStep);
+                tiers[tier - 1].push(c.name);
+            }
+        }
+    } else {
+        const totalAnimes = tabiAnimeCatalog.length;
+
+        for (let i = 0; i < totalAnimes; i++) {
+            const anime = tabiAnimeCatalog[i];
+
+            if (tabiCheckPromptCandidate(prompt, anime.animeId)) {
+                const rankIdx   = anime.animeRankIdx ?? i;
+                const tier      = tabiGetMovementTier(rankIdx, totalAnimes, maxStep);
+                const label     = tabiResolveAnimeTitleForPrompt(anime, prompt, titleLang);
+
+                tiers[tier - 1].push(label);
+            }
+        }
+    }
+
+    const deduped               = tiers.map(list => Array.from(new Set(list)));
+    prompt._answersByTier       = deduped;
+    prompt._answersByTierLang   = titleLang;
+
+    return deduped;
 }
 
 function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria, maxStep = 5, minPerTier = 5) {
@@ -642,6 +728,69 @@ function tabiOnPageOpen() {
     });
 }
 
+function tabiRenderLogHTML(jstDate, cfg, prompts) {return (tabiState?.answers || []).map((a, i) => {
+    const qIdx          = Number.isInteger(a.qIndex) ? a.qIndex : i;
+    const promptObj     = prompts[qIdx];
+    const promptText    = promptObj?.text || "";
+    let entityTitle     = "Passed";
+    let charAnimeTitle  = "";
+
+    if (a.uniqueKey) {
+        const char      = characterMap.get(a.uniqueKey);
+        entityTitle     = char?.name || a.uniqueKey;
+        const animeObj  = char?.animeId ? tabiAnimeMap.get(char.animeId) : null;
+
+        charAnimeTitle = animeObj
+            ? (titleLang === "EN" ? animeObj.english                                : animeObj.romaji)
+            : (titleLang === "EN" ? (char?.animeEnglish || char?.animeRomaji || "") : (char?.animeRomaji || char?.animeEnglish || ""));
+    } else if (a.animeId) {
+        const an    = tabiAnimeMap.get(a.animeId);
+        entityTitle = an ? tabiResolveAnimeTitleForPrompt(an, promptObj, titleLang) : a.animeId;
+    }
+
+    const stepLabel = a.stationsMoved > 0   ? `+${a.stationsMoved}`                                                                                             : "0";
+    const animePart = charAnimeTitle        ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
+    const logKey    = `${jstDate}:${qIdx}`;
+    const isOpen    = tabiExpandedQuestionLogs.has(logKey);
+    const tiersData = promptObj             ? tabiGetAnswersByTier(promptObj, cfg.maxStep)                                                                      : [];
+
+    const tiersHTML = (isOpen && tiersData.length) ? `
+        <div class="pt-1.5 mt-1 border-t border-slate-200/80 dark:border-slate-700/70 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+            ${tiersData.map((items, tIdx) => {
+                const tierNum       = tIdx + 1;
+                const formattedList = tabiFormatTierAnswers(items, 5, `${jstDate}:${qIdx}:${tierNum}:${titleLang}`);
+
+                return `
+                    <div class="leading-snug">
+                        <span class="font-bold text-slate-700 dark:text-slate-200 tabular-nums">${tierNum}:</span>
+                        <span>${formattedList || `<span class="italic text-slate-400 dark:text-slate-500">None</span>`}</span>
+                    </div>
+                `;
+            }).join("")}
+        </div>
+    ` : "";
+
+    return `
+        <div class="px-3 py-2 mt-3 mb-3 rounded-lg bg-slate-100 dark:bg-slate-800/80 space-y-0.5">
+            <div class="flex items-center justify-between gap-2 text-sm font-bold">
+                <span class="truncate">Q${qIdx + 1}: ${escapeHTML(entityTitle)}${animePart}</span>
+                <span class="shrink-0 inline-flex items-center gap-1 tabular-nums">
+                    <span>${stepLabel}</span>
+                    <button type="button" data-tabi-log-key="${escapeHTML(logKey)}" aria-expanded="${isOpen}"
+                        aria-label="Toggle possible answers for Q${qIdx + 1}"
+                        class="tabi-log-toggle inline-flex items-center justify-center w-4 h-4 rounded hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-500 dark:text-slate-400 transition">
+                        <svg class="w-3 h-3 transition-transform duration-150 ${isOpen ? "rotate-180" : ""}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                        </svg>
+                    </button>
+                </span>
+            </div>
+            ${promptText ? `<div class="text-xs text-slate-500 dark:text-slate-400 leading-snug">${escapeHTML(promptText)}</div>` : ""}
+            ${tiersHTML}
+        </div>
+    `;
+}).join("")}
+
 function tabiRender() {
     if (!databaseReady) return;
 
@@ -710,46 +859,13 @@ function tabiRender() {
     const summaryEl = document.getElementById("tabi-summary-banner");
     const historyEl = document.getElementById("tabi-history-list");
 
-    const renderLogHTML = () => (tabiState.answers || []).map((a, i) => {
-        const qIdx          = Number.isInteger(a.qIndex) ? a.qIndex : i;
-        const promptText    = prompts[qIdx]?.text || "";
-        let entityTitle     = "Passed";
-        let charAnimeTitle  = "";
-
-        if (a.uniqueKey) {
-            const char      = characterMap.get(a.uniqueKey);
-            entityTitle     = char?.name || a.uniqueKey;
-            const animeObj  = char?.animeId ? tabiAnimeMap.get(char.animeId) : null;
-
-            charAnimeTitle = animeObj
-                ? (titleLang === "EN" ? animeObj.english                                : animeObj.romaji)
-                : (titleLang === "EN" ? (char?.animeEnglish || char?.animeRomaji || "") : (char?.animeRomaji || char?.animeEnglish || ""));
-        } else if (a.animeId) {
-            const an    = tabiAnimeMap.get(a.animeId);
-            entityTitle = an ? (titleLang === "EN" ? an.english : an.romaji) : a.animeId;
-        }
-
-        const stepLabel = a.stationsMoved > 0   ? `+${a.stationsMoved}`                                                                                             : "0";
-        const animePart = charAnimeTitle        ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
-
-        return `
-            <div class="px-3 py-2 mt-3 mb-3 rounded-lg bg-slate-100 dark:bg-slate-800/80 space-y-0.5">
-                <div class="flex items-center justify-between gap-2 text-sm font-bold">
-                    <span class="truncate">Q${qIdx + 1}: ${escapeHTML(entityTitle)}${animePart}</span>
-                    <span class="shrink-0 tabular-nums">${stepLabel}</span>
-                </div>
-                ${promptText ? `<div class="text-xs text-slate-500 dark:text-slate-400 leading-snug">${escapeHTML(promptText)}</div>` : ""}
-            </div>
-        `;
-    }).join("");
-
     if (!tabiState.started || tabiState.completed) {
         tabiStopTimer();
 
         idlePanel.classList.remove  ("hidden");
         playPanel.classList.add     ("hidden");
 
-        historyEl.innerHTML = renderLogHTML();
+        historyEl.innerHTML = tabiRenderLogHTML(jstDate, cfg, prompts);
         const summaryRowEl  = document.getElementById("tabi-summary-row");
 
         if (tabiState.completed) {
@@ -803,7 +919,7 @@ function tabiRender() {
     document.getElementById("tabi-prompt-text")     .textContent    = prompt.text;
 
     const stepLogEl = document.getElementById("tabi-step-log");
-    const logHTML   = renderLogHTML();
+    const logHTML   = tabiRenderLogHTML(jstDate, cfg, prompts);
 
     stepLogEl.innerHTML = logHTML;
     stepLogEl.classList.toggle("hidden", logHTML.trim() === "");
@@ -955,13 +1071,13 @@ async function tabiSubmitAnswer(timedOut = false) {
         if (prompt.kind === "PERSON") {
             const idx           = characterPool.findIndex(c => c.uniqueKey === selectedId);
             const rankRatio     = idx >= 0 ? (idx / Math.max(1, characterPool.length - 1)) : 0;
-            const curvedRatio   = Math.pow      (rankRatio, 0.5);
+            const curvedRatio   = Math.pow      (rankRatio, 0.75);
             obscurityPct        = Math.round    (rankRatio * 100);
             stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
         } else {
             const an            = tabiAnimeMap.get(selectedId);
             const rankRatio     = an ? (an.animeRankIdx / Math.max(1, tabiAnimeCatalog.length - 1)) : 0;
-            const curvedRatio   = Math.pow      (rankRatio, 0.5);
+            const curvedRatio   = Math.pow      (rankRatio, 0.75);
             obscurityPct        = Math.round    (rankRatio * 100);
             stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
         }
@@ -1009,6 +1125,31 @@ async function tabiSubmitAnswer(timedOut = false) {
 }
 
 document.getElementById("tabi-start-btn")?.addEventListener("click", tabiHandleStart);
+
+function tabiHandleTierToggleClick(e) {
+    const btn = e.target.closest(".tabi-log-toggle");
+    if (!btn) return;
+
+    const key = btn.getAttribute("data-tabi-log-key");
+    if (!key) return;
+
+    if (tabiExpandedQuestionLogs.has(key))  tabiExpandedQuestionLogs.delete (key);
+    else                                    tabiExpandedQuestionLogs.add    (key);
+
+    const historyEl = document.getElementById("tabi-history-list");
+    const stepLogEl = document.getElementById("tabi-step-log");
+    const jstDate   = tabiState?.date || activeDailyJstDate || getCurrentJstDate();
+    const dow       = tabiGetJstDow(jstDate);
+    const cfg       = SCHEDULE[dow];
+    const prompts   = tabiGetDailyPrompts(jstDate);
+    const logHTML   = tabiRenderLogHTML(jstDate, cfg, prompts);
+
+    if (historyEl && !historyEl.closest("#tabi-idle-panel")?.classList.contains("hidden"))  historyEl.innerHTML = logHTML;
+    if (stepLogEl && !stepLogEl.classList.contains("hidden"))                               stepLogEl.innerHTML = logHTML;
+}
+
+document.getElementById("tabi-history-list")?.  addEventListener("click", tabiHandleTierToggleClick);
+document.getElementById("tabi-step-log")?.      addEventListener("click", tabiHandleTierToggleClick);
 
 function tabiHideSuggestions() {
     const wrap = document.getElementById("tabi-suggestions");

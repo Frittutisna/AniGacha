@@ -1797,7 +1797,7 @@ serve(async (req) => {
 
             const getMovementTier = (idx, totalCount, maxStep) => {
                 const rankRatio     = idx >= 0 ? (idx / Math.max(1, totalCount - 1)) : 0;
-                const curvedRatio   = Math.pow(rankRatio, 0.5);
+                const curvedRatio   = Math.pow(rankRatio, 0.75);
 
                 return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
             };
@@ -2041,7 +2041,7 @@ serve(async (req) => {
                         if (!checkPromptRule(prompt, char, charIdx)) throw new Error("Wrong character");
 
                         const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
-                        const curvedRatio   = Math.pow      (rankRatio, 0.5);
+                        const curvedRatio   = Math.pow      (rankRatio, 0.75);
                         obscurityPct        = Math.round    (rankRatio * 100);
                         stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
                     } else {
@@ -2053,7 +2053,7 @@ serve(async (req) => {
 
                         const animeIdx      = gameData.animeRankMap.get(animeId) ?? Math.max(0, gameData.animeRankMap.size - 1);
                         const rankRatio     = animeIdx / Math.max(1, gameData.animeRankMap.size - 1);
-                        const curvedRatio   = Math.pow      (rankRatio, 0.5);
+                        const curvedRatio   = Math.pow      (rankRatio, 0.75);
                         obscurityPct        = Math.round    (rankRatio * 100);
                         stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
                     }
