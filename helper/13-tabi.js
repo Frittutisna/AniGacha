@@ -496,6 +496,18 @@ function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria, maxSte
 
         if (!isUnused(candidate, sig, criteria)) continue;
 
+        if (candidate.lexParts?.length === 2) {
+            const posPart   = candidate.lexParts.find(p => TABI_LEX_POSITIONAL  .includes(p.type));
+            const contPart  = candidate.lexParts.find(p => TABI_LEX_CONTAINS    .includes(p.type));
+
+            if (posPart && contPart) {
+                const posLetters    = [posPart.val, posPart.val2].filter(Boolean);
+                const contChars     = contPart.type === "HAS_SUBSTRING" ? contPart.val.split("") : [contPart.val, contPart.val2].filter(Boolean);
+
+                if (posLetters.some(l => contChars.includes(l))) continue;
+            }
+        }
+
         if (tabiHasEnoughMatches(candidate, maxStep, minPerTier)) {
             recordUsed(sig, criteria);
             return candidate;
@@ -559,15 +571,19 @@ function tabiGetDailyPrompts(jstDate) {
         return [arr[idx1], arr[idx2]];
     };
 
-    const buildLexPart = (type) => {switch (type) {
+    const buildLexPart = (type, excludedLetters = []) => {
+        const pool = excludedLetters.length ? letters.filter(l => !excludedLetters.includes(l)) : letters;
+
+        switch (type) {
             case "STARTS_WITH"      :
             case "ENDS_WITH"        :
-            case "HAS_LETTER"       : return {type, val: pick(letters)};
-            case "STARTS_ENDS"      : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: l1, val2: l2}}
-            case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(letters);       return {type, val: l1, val2: l2}}
-            case "HAS_SUBSTRING"    : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: `${l1}${l2}`}}
+            case "HAS_LETTER"       : return {type, val: pick(pool)};
+            case "STARTS_ENDS"      : {const l1 = pick(pool), l2 = pick(pool); return {type, val: l1, val2: l2}}
+            case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(pool); return {type, val: l1, val2: l2}}
+            case "HAS_SUBSTRING"    : {const l1 = pick(pool), l2 = pick(pool); return {type, val: `${l1}${l2}`}}
             default                 : return {type};
-    }};
+        }
+    };
 
     const formatLexClause = (part, noun, possessive) => {
         switch (part.type) {
@@ -651,7 +667,11 @@ function tabiGetDailyPrompts(jstDate) {
         }),
 
         ...TABI_LEX_COMBO_PAIRS.map(([typeA, typeB]) => () => {
-            const lexParts = [buildLexPart(typeA), buildLexPart(typeB)];
+            const partA     = buildLexPart(typeA);
+            const excluded  = TABI_LEX_POSITIONAL.includes(typeA) && TABI_LEX_CONTAINS.includes(typeB) ? [partA.val, partA.val2].filter(Boolean) : [];
+            const partB     = buildLexPart(typeB, excluded);
+            const lexParts  = [partA, partB];
+
             return {kind, rule: "LEX_COMBO", lexParts, text: formatLexStandaloneText(kind, lexParts)};
         })
     ];
@@ -905,7 +925,7 @@ function tabiRenderLogHTML(jstDate, cfg, prompts) {return (tabiState?.answers ||
     const tiersData = promptObj ? tabiGetAnswersByTier(promptObj, cfg.maxStep) : [];
 
     const tiersHTML = (isOpen && tiersData.length) ? `
-        <div class="pt-1.5 mt-1 border-t border-slate-200/80 dark:border-slate-700/70 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+        <div class="pt-1.5 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
             ${tiersData.map((items, tIdx) => {
                 const tierNum       = tIdx + 1;
                 const formattedList = tabiFormatTierAnswers(items, 5, `${jstDate}:${qIdx}:${tierNum}:${titleLang}`);
@@ -928,7 +948,7 @@ function tabiRenderLogHTML(jstDate, cfg, prompts) {return (tabiState?.answers ||
                     <span>${stepLabel}</span>
                     <button type="button" data-tabi-log-key="${escapeHTML(logKey)}" aria-expanded="${isOpen}"
                         aria-label="Toggle possible answers for Q${qIdx + 1}"
-                        class="tabi-log-toggle inline-flex items-center justify-center w-4 h-4 rounded hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-500 dark:text-slate-400 transition">
+                        class="tabi-log-toggle inline-flex items-center justify-center w-4 h-4 rounded text-slate-500 dark:text-slate-400 transition">
                         <svg class="w-3 h-3 transition-transform duration-150 ${isOpen ? "rotate-180" : ""}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
                         </svg>

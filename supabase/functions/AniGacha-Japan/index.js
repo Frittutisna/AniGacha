@@ -1893,6 +1893,18 @@ serve(async (req) => {
 
                     if (!isUnused(candidate, sig, criteria)) continue;
 
+                    if (candidate.lexParts?.length === 2) {
+                        const posPart   = candidate.lexParts.find(p => TABI_LEX_POSITIONAL  .includes(p.type));
+                        const contPart  = candidate.lexParts.find(p => TABI_LEX_CONTAINS    .includes(p.type));
+
+                        if (posPart && contPart) {
+                            const posLetters    = [posPart.val, posPart.val2].filter(Boolean);
+                            const contChars     = contPart.type === "HAS_SUBSTRING" ? contPart.val.split("") : [contPart.val, contPart.val2].filter(Boolean);
+
+                            if (posLetters.some(l => contChars.includes(l))) continue;
+                        }
+                    }
+
                     if (hasEnoughMatches(candidate, minPerTier)) {
                         recordUsed(sig, criteria);
                         return candidate;
@@ -1948,21 +1960,29 @@ serve(async (req) => {
                     return [arr[idx1], arr[idx2]];
                 };
 
-                const buildLexPart = (type) => {
+                const buildLexPart = (type, excludedLetters = []) => {
+                    const pool = excludedLetters.length ? letters.filter(l => !excludedLetters.includes(l)) : letters;
+
                     switch (type) {
                         case "STARTS_WITH"      :
                         case "ENDS_WITH"        :
-                        case "HAS_LETTER"       : return {type, val: pick(letters)};
-                        case "STARTS_ENDS"      : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: l1, val2: l2}}
-                        case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(letters);       return {type, val: l1, val2: l2}}
-                        case "HAS_SUBSTRING"    : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: `${l1}${l2}`}}
+                        case "HAS_LETTER"       : return {type, val: pick(pool)};
+                        case "STARTS_ENDS"      : {const l1 = pick(pool), l2 = pick(pool); return {type, val: l1, val2: l2}}
+                        case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(pool); return {type, val: l1, val2: l2}}
+                        case "HAS_SUBSTRING"    : {const l1 = pick(pool), l2 = pick(pool); return {type, val: `${l1}${l2}`}}
                         default                 : return {type};
                     }
                 };
 
                 const buildLexicalBuilders = (kind) => [
-                    ...TABI_LEX_TYPES       .map(type               => () => ({kind, rule: "LEX",       lexParts: [buildLexPart(type)]})),
-                    ...TABI_LEX_COMBO_PAIRS .map(([typeA, typeB])   => () => ({kind, rule: "LEX_COMBO", lexParts: [buildLexPart(typeA), buildLexPart(typeB)]}))
+                    ...TABI_LEX_TYPES       .map(type               => () => ({kind, rule: "LEX", lexParts: [buildLexPart(type)]})),
+                    ...TABI_LEX_COMBO_PAIRS .map(([typeA, typeB])   => () => {
+                        const partA     = buildLexPart(typeA);
+                        const excluded  = TABI_LEX_POSITIONAL.includes(typeA) && TABI_LEX_CONTAINS.includes(typeB) ? [partA.val, partA.val2].filter(Boolean) : [];
+                        const partB     = buildLexPart(typeB, excluded);
+
+                        return {kind, rule: "LEX_COMBO", lexParts: [partA, partB]};
+                    })
                 ];
 
                 const CATEGORY_META = {
