@@ -1967,9 +1967,9 @@ serve(async (req) => {
                         case "STARTS_WITH"      :
                         case "ENDS_WITH"        :
                         case "HAS_LETTER"       : return {type, val: pick(pool)};
-                        case "STARTS_ENDS"      : {const l1 = pick(pool), l2 = pick(pool); return {type, val: l1, val2: l2}}
-                        case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(pool); return {type, val: l1, val2: l2}}
-                        case "HAS_SUBSTRING"    : {const l1 = pick(pool), l2 = pick(pool); return {type, val: `${l1}${l2}`}}
+                        case "STARTS_ENDS"      : {const l1 = pick(pool), l2 = pick(pool);          return {type, val: l1, val2: l2}}
+                        case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(pool).sort();   return {type, val: l1, val2: l2}}
+                        case "HAS_SUBSTRING"    : {const l1 = pick(pool), l2 = pick(pool);          return {type, val: `${l1}${l2}`}}
                         default                 : return {type};
                     }
                 };

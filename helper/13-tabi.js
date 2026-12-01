@@ -223,6 +223,7 @@ function tabiBuildAnimeCatalog() {
 function tabiKeysToAnimeSet(keys, cacheProp, p) {
     if (!keys)          return null;
     if (p[cacheProp])   return p[cacheProp];
+    if (keys._animeIds) return (p[cacheProp] = keys._animeIds);
 
     const ids = new Set();
 
@@ -231,7 +232,9 @@ function tabiKeysToAnimeSet(keys, cacheProp, p) {
         if (animeId) ids.add(animeId);
     }
 
-    p[cacheProp] = ids;
+    keys._animeIds  = ids;
+    p[cacheProp]    = ids;
+
     return ids;
 }
 
@@ -540,6 +543,11 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
 
     if (tabiPromptsCache.key === seedKey && tabiPromptsCache.prompts.length > 0) return tabiPromptsCache.prompts;
 
+    if (tabiPrewarmedTrainSeed?.seedKey === seedKey) {
+        tabiPromptsCache = {key: seedKey, prompts: tabiPrewarmedTrainSeed.prompts};
+        return tabiPromptsCache.prompts;
+    }
+
     const types = dow === 0 ? (() => {
         const arr = ["PERSON", "PERSON", "PERSON", "WORK", "WORK", "WORK"];
 
@@ -579,30 +587,32 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
             case "STARTS_WITH"      :
             case "ENDS_WITH"        :
             case "HAS_LETTER"       : return {type, val: pick(pool)};
-            case "STARTS_ENDS"      : {const l1 = pick(pool), l2 = pick(pool); return {type, val: l1, val2: l2}}
-            case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(pool); return {type, val: l1, val2: l2}}
-            case "HAS_SUBSTRING"    : {const l1 = pick(pool), l2 = pick(pool); return {type, val: `${l1}${l2}`}}
+            case "STARTS_ENDS"      : {const l1 = pick(pool), l2 = pick(pool);          return {type, val: l1, val2: l2}}
+            case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(pool).sort();   return {type, val: l1, val2: l2}}
+            case "HAS_SUBSTRING"    : {const l1 = pick(pool), l2 = pick(pool);          return {type, val: `${l1}${l2}`}}
             default                 : return {type};
         }
     };
 
-    const formatLexClause = (part, noun, possessive) => {
+    const formatLexClause = (part, noun, possessive, includeLocation = true) => {
+        const inLoc = includeLocation ? ` in ${possessive} ${noun}` : "";
+
         switch (part.type) {
             case "ONE_WORD"         : return `has a one-word ${noun}`;
             case "TWO_WORDS"        : return `has a two-word ${noun}`;
             case "THREE_WORDS"      : return `has a three-word ${noun}`;
             case "FOUR_WORDS"       : return `has a four-word ${noun}`;
-            case "FIVE_PLUS_WORDS"  : return `has 5+ words in ${possessive} ${noun}`;
-            case "ALLITERATION"     : return `has the first and last words in ${possessive} ${noun} starting with the same letter`;
-            case "DOUBLE_LETTER"    : return `has doubled letters in ${possessive} ${noun}`;
+            case "FIVE_PLUS_WORDS"  : return `has 5+ words${inLoc}`;
+            case "ALLITERATION"     : return `has the first and last words${inLoc} starting with the same letter`;
+            case "DOUBLE_LETTER"    : return `has doubled letters${inLoc}`;
             case "STARTS_WITH"      : return `starts with the letter ${part.val}`;
             case "ENDS_WITH"        : return `ends with the letter ${part.val}`;
             case "STARTS_ENDS"      : return `starts with ${part.val} and ends with ${part.val2}`;
             case "HAS_LETTER"       : return `contains the letter ${part.val}`;
             case "HAS_LETTERS"      : return `contains both letters ${part.val} and ${part.val2}`;
             case "HAS_SUBSTRING"    : return `contains "${part.val}"`;
-            case "HAS_NUMBER"       : return `has a number in ${possessive} ${noun}`;
-            case "HAS_PUNCTUATION"  : return `has a punctuation or symbol in ${possessive} ${noun}`;
+            case "HAS_NUMBER"       : return `has a number${inLoc}`;
+            case "HAS_PUNCTUATION"  : return `has a punctuation/symbol${inLoc}`;
             default                 : return "";
         }
     };
@@ -629,25 +639,33 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
             if (p.type === "HAS_LETTERS")       return `Name ${subject} whose ${noun} contains both letters ${p.val} and ${p.val2}`;
             if (p.type === "HAS_SUBSTRING")     return `Name ${subject} whose ${noun} contains "${p.val}"`;
             if (p.type === "HAS_NUMBER")        return `Name ${subject} with a number in ${possessive} ${noun}`;
-            if (p.type === "HAS_PUNCTUATION")   return `Name ${subject} with a punctuation or symbol in ${possessive} ${noun}`;
+            if (p.type === "HAS_PUNCTUATION")   return `Name ${subject} with a punctuation/symbol in ${possessive} ${noun}`;
         }
 
-        const c1 = formatLexClause(lexParts[0], noun, possessive);
-        const c2 = formatLexClause(lexParts[1], noun, possessive);
+        const LOC_TYPES     = new Set(["FIVE_PLUS_WORDS", "ALLITERATION", "DOUBLE_LETTER", "HAS_NUMBER", "HAS_PUNCTUATION"]);
+        const WORD_TYPES    = new Set(["ONE_WORD", "TWO_WORDS", "THREE_WORDS", "FOUR_WORDS"]);
 
+        const c1HasNoun = WORD_TYPES    .has(lexParts[0].type);
+        const c2HasNoun = LOC_TYPES     .has(lexParts[1].type) || WORD_TYPES.has(lexParts[1].type);
+
+        const c1    = formatLexClause(lexParts[0], noun, possessive, !c2HasNoun);
+        let c2      = formatLexClause(lexParts[1], noun, possessive, !c1HasNoun);
+
+        if (c1.startsWith("has ") && c2.startsWith("has ")) c2 = c2.slice(4);
         return `Name ${subject} that ${c1} and ${c2}`;
     };
 
-    const formatLexIntersectionSuffix = (kind, part) => {
-        const noun = kind === "PERSON" ? "name" : "title";
+    const formatLexIntersectionSuffix = (kind, part, avoidWith = false) => {
+        const noun = kind === "PERSON"  ? "name"    : "title";
+        const prep = avoidWith          ? "having"  : "with";
 
         switch (part.type) {
-            case "ONE_WORD"         : return `with a one-word ${noun}`;
-            case "TWO_WORDS"        : return `with a two-word ${noun}`;
-            case "THREE_WORDS"      : return `with a three-word ${noun}`;
-            case "FOUR_WORDS"       : return `with a four-word ${noun}`;
+            case "ONE_WORD"         : return `${prep} a one-word ${noun}`;
+            case "TWO_WORDS"        : return `${prep} a two-word ${noun}`;
+            case "THREE_WORDS"      : return `${prep} a three-word ${noun}`;
+            case "FOUR_WORDS"       : return `${prep} a four-word ${noun}`;
             case "FIVE_PLUS_WORDS"  : return `whose ${noun} has 5+ words`;
-            case "ALLITERATION"     : return `whose first and last ${noun} words start with the same letter`;
+            case "ALLITERATION"     : return `whose first and last words start with the same letter`;
             case "DOUBLE_LETTER"    : return `whose ${noun} has doubled letters`;
             case "STARTS_WITH"      : return `whose ${noun} starts with the letter ${part.val}`;
             case "ENDS_WITH"        : return `whose ${noun} ends with the letter ${part.val}`;
@@ -655,8 +673,8 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
             case "HAS_LETTER"       : return `whose ${noun} contains the letter ${part.val}`;
             case "HAS_LETTERS"      : return `whose ${noun} contains both letters ${part.val} and ${part.val2}`;
             case "HAS_SUBSTRING"    : return `whose ${noun} contains "${part.val}"`;
-            case "HAS_NUMBER"       : return `with a number`;
-            case "HAS_PUNCTUATION"  : return `with a punctuation or symbol`;
+            case "HAS_NUMBER"       : return `${prep} a number`;
+            case "HAS_PUNCTUATION"  : return `${prep} a punctuation/symbol`;
             default                 : return "";
         }
     };
@@ -769,7 +787,7 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
                     rule        : `INT_LEX_${cat}`,
                     [meta.prop] : item.title,
                     lexParts,
-                    text        : `${meta.text(kind, item.title)} ${formatLexIntersectionSuffix(kind, lexParts[0])}`
+                    text        : `${meta.text(kind, item.title)} ${formatLexIntersectionSuffix(kind, lexParts[0], cat === "TAG")}`
                 };
 
                 if (meta.hasKeys) obj.keys = item.eligibleKeys;
@@ -863,6 +881,28 @@ function tabiApplyState(saveData) {
     tabiRender();
 }
 
+let tabiPrewarmedTrainSeed = null;
+
+function tabiPrewarmTraining() {
+    if (!databaseReady || !characterPool.length) return;
+
+    tabiBuildAnimeCatalog   ();
+    tabiEnsureLocalState    ();
+
+    const today     = activeDailyJstDate || getCurrentJstDate();
+    const nextSeed  = `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`;
+    const prompts   = tabiGetDailyPrompts(today, nextSeed, 0);
+
+    tabiPrewarmedTrainSeed = {date: today, seedKey: nextSeed, prompts};
+}
+
+function tabiScheduleTrainingPrewarm() {
+    const run = () => tabiPrewarmTraining();
+
+    if (typeof requestIdleCallback === "function")  requestIdleCallback(run, {timeout: 1000});
+    else                                            setTimeout(run, 50);
+}
+
 function tabiWarmUp() {
     if (tabiWarmPromise)                            return tabiWarmPromise;
     if (!databaseReady || !characterPool.length)    return Promise.resolve();
@@ -872,6 +912,7 @@ function tabiWarmUp() {
             tabiBuildAnimeCatalog   ();
             tabiEnsureLocalState    ();
             tabiGetDailyPrompts     (tabiState.date);
+            tabiPrewarmTraining     ();
             resolve                 ();
         };
 
@@ -934,16 +975,17 @@ function tabiRenderLogHTML(logPrefix, cfg, prompts, runState = tabiActiveRun()) 
         entityTitle = an ? tabiResolveAnimeTitleForPrompt(an, promptObj, titleLang) : a.animeId;
     }
 
-    const stepLabel = a.stationsMoved;
-    const animePart = charAnimeTitle ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
-    const logKey    = `${logPrefix}:${qIdx}`;
-    const isOpen    = tabiExpandedQuestionLogs.has(logKey);
-    const tiersData = promptObj ? tabiGetAnswersByTier(promptObj, cfg.maxStep) : [];
+    const stepLabel     = a.stationsMoved;
+    const animePart     = charAnimeTitle ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
+    const logKey        = `${logPrefix}:${qIdx}`;
+    const isOpen        = tabiExpandedQuestionLogs.has(logKey);
+    const tiersData     = promptObj ? tabiGetAnswersByTier(promptObj, cfg.maxStep) : [];
+    const visibleTiers  = cfg.maxStep === 30 ? [6, 12, 18, 24, 30] : tiersData.map((_, i) => i + 1);
 
     const tiersHTML = (isOpen && tiersData.length) ? `
         <div class="pt-1.5 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-            ${tiersData.map((items, tIdx) => {
-                const tierNum       = tIdx + 1;
+            ${visibleTiers.map((tierNum) => {
+                const items         = tiersData[tierNum - 1] || [];
                 const formattedList = tabiFormatTierAnswers(items, 5, `${logPrefix}:${qIdx}:${tierNum}:${titleLang}`);
 
                 return `
@@ -1056,7 +1098,7 @@ function tabiRender() {
         const rulesPill     = document.getElementById("tabi-rules-pill");
 
         if (rulesPill) {
-            const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30 seconds per question\n5 perfect days in a week awards ★ 120";
+            const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays/In Training Mode, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30 seconds per question\n5 perfect days in a week awards ★ 120";
 
             rulesPill.setAttribute      ("data-tooltip", rulesText);
             rulesPill.removeAttribute   ("title");
@@ -1087,7 +1129,7 @@ function tabiRender() {
             const mapsUrl       = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${curStationName} Station, Japan`)}`;
             const stationLink   = `<a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="underline decoration-dotted underline-offset-2 hover:opacity-80"> ${escapeHTML(curStationName)} Station</a>`;
 
-            if (isTraining) summaryEl.innerHTML = maxWon ? "Reached the end of your Tabi! (Training)" : `Virtual Tabi ended at ${stationLink}`;
+            if (isTraining) summaryEl.innerHTML = maxWon ? "Reached the end of your Virtual Tabi!" : `Virtual Tabi ended at ${stationLink}`;
             else            summaryEl.innerHTML = maxWon ? `Reached the end of your Tabi! (★ ${dailyEarned})` : `Tabi ended at ${stationLink} (★ ${dailyEarned})`;
         } else {
             summaryRowEl?.  classList.add("hidden");
@@ -1148,11 +1190,14 @@ function tabiHandleTrainStart() {
     if (tabiBusy) return;
     tabiEnsureLocalState();
 
-    const today = activeDailyJstDate || getCurrentJstDate();
+    const today             = activeDailyJstDate || getCurrentJstDate();
+    const prewarmed         = tabiPrewarmedTrainSeed?.date === today ? tabiPrewarmedTrainSeed : null;
+    const seedKey           = prewarmed ? prewarmed.seedKey : `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`;
+    tabiPrewarmedTrainSeed  = null;
 
     tabiTrainingState = {
         date        : today,
-        seedKey     : `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`,
+        seedKey,
         started     : true,
         completed   : false,
         station     : 0,
@@ -1161,7 +1206,8 @@ function tabiHandleTrainStart() {
         answers     : []
     };
 
-    tabiRender();
+    tabiRender                  ();
+    tabiScheduleTrainingPrewarm ();
 }
 
 async function tabiHandleStart() {
@@ -1641,11 +1687,11 @@ function tabiBuildShareText() {
     let totalStations   = Number(run.station) || 0;
     let target          = 20;
     let bracket         = `(${totalStations}/${target})`;
-    const playerLine    = currentUser ? (displayName || discordName) : "Guest";
+    const playerLine    = isTraining ? "Training" : (currentUser ? (displayName || discordName) : "Guest");
     const moves         = (run.answers || []).map(a => String(Number(a.stationsMoved) || 0)).join("-");
     const siteUrl       = "https://frittutisna.github.io/AniGacha";
     const stationName   = cfg.stations[totalStations] || "Tokyo";
-    const modeHeader    = isTraining ? `AniGacha-Tabi (Training): ${jstDate}` : `AniGacha-Tabi: ${jstDate}`;
+    const modeHeader    = `AniGacha-Tabi: ${jstDate}`;
 
     if (dow === 0) {
         const laps = Number(run.laps) || 0;

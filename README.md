@@ -856,18 +856,21 @@ $$E(s) = M_{\text{total}} + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\fra
         </tr>
         <tr>
             <td>Sunday</td>
-            <td>Loop: Tokyo ↻ Tokyo</td>
-            <td>Both</td>
-            <td>150 (5 laps @ 30)</td>
-            <td>6</td>
-            <td>30</td>
+            <td rowspan=2>Loop: Tokyo ↻ Tokyo</td>
+            <td rowspan=2>Both</td>
+            <td rowspan=2>150 (5 laps @ 30)</td>
+            <td rowspan=2>6</td>
+            <td rowspan=2>30</td>
+        </tr>
+        <tr>
+            <td>Any (Training Mode)</td>
         </tr>
     </tbody>
 </table>
 
 ### Movement
 
-Each valid answer advances the player based on the entity's popularity rank ratio $r \in [0, 1]$ (where $0$ is the most popular and $1$ is the most obscure). Timing out or submitting an empty answer passes the turn (**0** stations moved), while invalid/wrong submissions can be re-tried until the 20-second timer expires
+Each valid answer advances the player based on the entity's popularity rank ratio $r \in [0, 1]$ (where $0$ is the most popular and $1$ is the most obscure). Timing out or submitting an empty answer passes the turn (**0** stations moved), while invalid/wrong submissions can be re-tried until the 30-second timer expires
 
 $$\text{Stations Moved} = \max\!\left(1,\; \min\!\left(S_{\max},\; \left\lceil r^{0.75} \cdot S_{\max} \right\rceil\right)\right)$$
 
