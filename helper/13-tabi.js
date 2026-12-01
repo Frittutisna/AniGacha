@@ -233,7 +233,31 @@ function tabiKeysToAnimeSet(keys, cacheProp, p) {
     return ids;
 }
 
-function tabiCountWords(str) {return String(str || "").trim().split(/\s+/).filter(Boolean).length}
+const TABI_LEX_WORD_COUNTS  = ["ONE_WORD", "TWO_WORDS", "THREE_WORDS", "FOUR_WORDS", "FIVE_PLUS_WORDS"];
+const TABI_LEX_POSITIONAL   = ["STARTS_WITH", "ENDS_WITH", "STARTS_ENDS"];
+const TABI_LEX_CONTAINS     = ["HAS_LETTER", "HAS_LETTERS", "HAS_SUBSTRING"];
+const TABI_LEX_TYPES        = [...TABI_LEX_WORD_COUNTS, "ALLITERATION", "DOUBLE_LETTER", ...TABI_LEX_POSITIONAL, ...TABI_LEX_CONTAINS, "HAS_NUMBER", "HAS_PUNCTUATION"];
+
+function tabiIsValidLexCombo(typeA, typeB) {
+    if (typeA === typeB)                                                                                            return false;
+    if (TABI_LEX_WORD_COUNTS    .includes(typeA) && TABI_LEX_WORD_COUNTS    .includes(typeB))                       return false;
+    if (TABI_LEX_POSITIONAL     .includes(typeA) && TABI_LEX_POSITIONAL     .includes(typeB))                       return false;
+    if (TABI_LEX_CONTAINS       .includes(typeA) && TABI_LEX_CONTAINS       .includes(typeB))                       return false;
+    if ((typeA === "ONE_WORD" && typeB === "ALLITERATION") || (typeB === "ONE_WORD" && typeA === "ALLITERATION"))   return false;
+                                                                                                                    return true;
+}
+
+const TABI_LEX_COMBO_PAIRS = (() => {
+    const pairs = [];
+
+    for (let i = 0; i < TABI_LEX_TYPES.length; i++) {
+        for (let j = i + 1; j < TABI_LEX_TYPES.length; j++) {
+            if (tabiIsValidLexCombo(TABI_LEX_TYPES[i], TABI_LEX_TYPES[j])) pairs.push([TABI_LEX_TYPES[i], TABI_LEX_TYPES[j]]);
+        }
+    }
+
+    return pairs;
+})();
 
 function tabiFirstAlpha(str) {
     const m = String(str || "").trim().match(/[A-Za-z]/);
@@ -245,27 +269,33 @@ function tabiLastAlpha(str) {
     return m ? m[0].toUpperCase() : null;
 }
 
-function tabiCheckLexicalRule(rawStrings, lexRule, lexVal) {
+function tabiCheckSingleLexPart(str, part) {
+    const words = str.split(/\s+/).filter(Boolean);
+
+    switch (part.type) {
+        case "ONE_WORD"         : return words.length ===   1;
+        case "TWO_WORDS"        : return words.length ===   2;
+        case "THREE_WORDS"      : return words.length ===   3;
+        case "FOUR_WORDS"       : return words.length ===   4;
+        case "FIVE_PLUS_WORDS"  : return words.length >=    5;
+        case "ALLITERATION"     : return words.length >=    2                   && tabiFirstAlpha(words[0]) !== null && tabiFirstAlpha(words[0]) === tabiFirstAlpha(words[words.length - 1]);
+        case "DOUBLE_LETTER"    : return /([A-Za-z])\1/i    .test(str);
+        case "STARTS_WITH"      : return tabiFirstAlpha (str) === part.val;
+        case "ENDS_WITH"        : return tabiLastAlpha  (str) === part.val;
+        case "STARTS_ENDS"      : return tabiFirstAlpha (str) === part.val      && tabiLastAlpha(str) === part.val2;
+        case "HAS_LETTER"       : return str.toUpperCase().includes(part.val);
+        case "HAS_LETTERS"      : return str.toUpperCase().includes(part.val)   && str.toUpperCase().includes(part.val2);
+        case "HAS_SUBSTRING"    : return str.toUpperCase().includes(part.val);
+        case "HAS_NUMBER"       : return /\d/               .test(str);
+        case "HAS_PUNCTUATION"  : return /[^\p{L}\p{N}\s]/u .test(str);
+        default                 : return false;
+    }
+}
+
+function tabiCheckLexicalRule(rawStrings, lexParts) {
     const strings = (rawStrings || []).filter(Boolean).map(s => String(s).trim());
-    if (!strings.length) return false;
-
-    return strings.some(str => {
-        const words = str.split(/\s+/).filter(Boolean);
-
-        if (lexRule === "ONE_WORD")         return words.length === 1;
-        if (lexRule === "TWO_WORDS")        return words.length === 2;
-        if (lexRule === "THREE_PLUS_WORDS") return words.length >=  3;
-        if (lexRule === "FIVE_PLUS_WORDS")  return words.length >=  5;
-        if (lexRule === "ALLITERATION")     return words.length >=  2 && tabiFirstAlpha(words[0]) !== null && tabiFirstAlpha(words[0]) === tabiFirstAlpha(words[words.length - 1]);
-        if (lexRule === "DOUBLE_LETTER")    return /([A-Za-z])\1/i          .test(str);
-        if (lexRule === "STARTS_WITH")      return tabiFirstAlpha   (str) === lexVal;
-        if (lexRule === "ENDS_WITH")        return tabiLastAlpha    (str) === lexVal;
-        if (lexRule === "HAS_LETTER")       return new RegExp(lexVal, "i")  .test(str);
-        if (lexRule === "HAS_NUMBER")       return /\d/                     .test(str);
-        if (lexRule === "HAS_PUNCTUATION")  return /[^\p{L}\p{N}\s]/u       .test(str);
-
-        return false;
-    });
+    if (!strings.length || !Array.isArray(lexParts) || !lexParts.length) return false;
+    return strings.some(str => lexParts.every(part => tabiCheckSingleLexPart(str, part)));
 }
 
 function tabiCheckPromptCandidate(p, id) {
@@ -276,15 +306,14 @@ function tabiCheckPromptCandidate(p, id) {
         if (p.rule === "GENRE")                                                                 return tabiHasGenre(c.genres, p.value);
         if (p.rule === "SOURCE")                                                                return c.source === p.value;
         if (["ERA", "STUDIO", "FRANCHISE"]                                  .includes(p.rule))  return Boolean(p.keys?.has(id));
-        if (["INT_GENRE_ERA", "INT_GENRE_STUDIO", "INT_GENRE_FRANCHISE"]    .includes(p.rule))  return tabiHasGenre(c.genres, p.genre) && Boolean(p.keys?.has(id));
-        if (p.rule === "INT_GENRE_SOURCE")                                                      return tabiHasGenre(c.genres, p.genre) && c.source === p.source;
-        if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_FRANCHISE"] .includes(p.rule))  return c.source === p.source && Boolean(p.keys?.has(id));
-        if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_STUDIO_FRANCHISE"] .includes(p.rule))  return Boolean(p.keysA?.has(id)) && Boolean(p.keysB?.has(id));
-        if (p.rule === "INT_LEX_GENRE")                                                         return tabiHasGenre(c.genres, p.genre) && tabiCheckLexicalRule([c.name], p.lexRule, p.lexVal);
-        if (p.rule === "INT_LEX_SOURCE")                                                        return c.source === p.source && tabiCheckLexicalRule([c.name], p.lexRule, p.lexVal);
-        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE"]          .includes(p.rule))  return Boolean(p.keys?.has(id)) && tabiCheckLexicalRule([c.name], p.lexRule, p.lexVal);
-        if (p.rule === "LEX")                                                                   return tabiCheckLexicalRule([c.name], p.lexRule, p.lexVal);
-        if (p.rule === "LEX_STARTS_ENDS")                                                       return [c.name].filter(Boolean).some(str => tabiFirstAlpha(str) === p.lexVal && tabiLastAlpha(str) === p.lexVal2);
+        if (["INT_GENRE_ERA", "INT_GENRE_STUDIO", "INT_GENRE_FRANCHISE"]    .includes(p.rule))  return tabiHasGenre(c.genres, p.genre)  && Boolean(p.keys?.has(id));
+        if (p.rule === "INT_GENRE_SOURCE")                                                      return tabiHasGenre(c.genres, p.genre)  && c.source === p.source;
+        if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_FRANCHISE"] .includes(p.rule))  return c.source === p.source            && Boolean(p.keys?.has(id));
+        if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_STUDIO_FRANCHISE"] .includes(p.rule))  return Boolean(p.keysA?.has(id))        && Boolean(p.keysB?.has(id));
+        if (p.rule === "INT_LEX_GENRE")                                                         return tabiHasGenre(c.genres, p.genre)  && tabiCheckLexicalRule([c.name], p.lexParts);
+        if (p.rule === "INT_LEX_SOURCE")                                                        return c.source === p.source            && tabiCheckLexicalRule([c.name], p.lexParts);
+        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE"]          .includes(p.rule))  return Boolean(p.keys?.has(id))         && tabiCheckLexicalRule([c.name], p.lexParts);
+        if (p.rule === "LEX" || p.rule === "LEX_COMBO")                                         return tabiCheckLexicalRule([c.name], p.lexParts);
 
         return true;
     } else {
@@ -302,17 +331,19 @@ function tabiCheckPromptCandidate(p, id) {
         if (p.rule === "INT_GENRE_SOURCE")                                                  return tabiHasGenre(a.genres, p.genre) && a.source === p.source;
         if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_TAG"]   .includes(p.rule))  return a.source === p.source && hasAnime();
         if (["INT_ERA_STUDIO", "INT_ERA_TAG", "INT_STUDIO_TAG"]         .includes(p.rule))  return hasAnimeA() && hasAnimeB();
-        if (p.rule === "INT_LEX_GENRE")                                                     return tabiHasGenre(a.genres, p.genre) && tabiCheckLexicalRule([a.romaji, a.english], p.lexRule, p.lexVal);
-        if (p.rule === "INT_LEX_SOURCE")                                                    return a.source === p.source && tabiCheckLexicalRule([a.romaji, a.english], p.lexRule, p.lexVal);
-        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_TAG"]            .includes(p.rule))  return hasAnime() && tabiCheckLexicalRule([a.romaji, a.english], p.lexRule, p.lexVal);
-        if (p.rule === "LEX")                                                               return tabiCheckLexicalRule([a.romaji, a.english], p.lexRule, p.lexVal);
-        if (p.rule === "LEX_STARTS_ENDS")                                                   return [a.romaji, a.english].filter(Boolean).some(str => tabiFirstAlpha(str) === p.lexVal && tabiLastAlpha(str) === p.lexVal2);
+        if (p.rule === "INT_LEX_GENRE")                                                     return tabiHasGenre(a.genres, p.genre) && tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
+        if (p.rule === "INT_LEX_SOURCE")                                                    return a.source === p.source && tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
+        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_TAG"]            .includes(p.rule))  return hasAnime() && tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
+        if (p.rule === "LEX" || p.rule === "LEX_COMBO")                                     return tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
 
         return true;
     }
 }
 
-function tabiGetPromptSignature(p) {return [p.kind, p.rule, p.value, p.genre, p.era, p.studio, p.source, p.franchise, p.tag, p.lexRule, p.lexVal, p.lexVal2].filter(Boolean).join("|")}
+function tabiGetPromptSignature(p) {
+    const lexSig = (p.lexParts || []).map(lp => [lp.type, lp.val, lp.val2].filter(Boolean).join(":")).join("+");
+    return [p.kind, p.rule, p.value, p.genre, p.era, p.studio, p.source, p.franchise, p.tag, lexSig].filter(Boolean).join("|");
+}
 
 function tabiGetPromptCriteria(p) {
     const criteria = [];
@@ -325,14 +356,11 @@ function tabiGetPromptCriteria(p) {
     if (p.franchise)                                                                            criteria.push(`FRANCHISE:${p.franchise}`);
     if (p.tag)                                                                                  criteria.push(`TAG:${p.tag}`);
 
-    if (p.rule === "LEX_STARTS_ENDS") {
-        criteria.push("LEX:LEX_STARTS_ENDS");
+    for (const lp of (p.lexParts || [])) {
+        criteria.push(`LEX:${lp.type}`);
 
-        if (p.lexVal)   criteria.push(`LEX_VAL:${p.lexVal}`);
-        if (p.lexVal2)  criteria.push(`LEX_VAL:${p.lexVal2}`);
-    } else if (p.lexRule) {
-        criteria.push(`LEX:${p.lexRule}`);
-        if (p.lexVal) criteria.push(`LEX_VAL:${p.lexVal}`);
+        if (lp.val)     criteria.push(`LEX_VAL:${lp.val}`);
+        if (lp.val2)    criteria.push(`LEX_VAL:${lp.val2}`);
     }
 
     return criteria;
@@ -391,10 +419,8 @@ function tabiHasEnoughMatches(prompt, maxStep = 5, minPerTier = 5) {
 
 function tabiMatchesSingleLexicalPrompt(str, prompt) {
     const text = String(str || "").trim();
-
-    if (!text || !prompt)                   return false;
-    if (prompt.rule === "LEX_STARTS_ENDS")  return tabiFirstAlpha(text) === prompt.lexVal && tabiLastAlpha(text) === prompt.lexVal2;
-                                            return tabiCheckLexicalRule([text], prompt.lexRule, prompt.lexVal);
+    if (!text || !prompt) return false;
+    return tabiCheckLexicalRule([text], prompt.lexParts);
 }
 
 function tabiResolveAnimeTitleForPrompt(anime, prompt, lang = titleLang) {
@@ -504,8 +530,8 @@ function tabiGetDailyPrompts(jstDate) {
         const arr = ["PERSON", "PERSON", "PERSON", "WORK", "WORK", "WORK"];
 
         for (let i = arr.length - 1; i > 0; i--) {
-            const j = Math.floor(rng() * (i + 1));
-            [arr[i], arr[j]] = [arr[j], arr[i]];
+            const j             = Math.floor(rng() * (i + 1));
+            [arr[i], arr[j]]    = [arr[j], arr[i]];
         }
 
         return arr;
@@ -524,104 +550,226 @@ function tabiGetDailyPrompts(jstDate) {
     let lastBucketIdx       = -1;
     const pick              = (arr) => arr[Math.floor(rng() * arr.length)];
 
-    const buildLexicalBuilders = (kind) => {
-        const subject       = kind === "PERSON" ? "a character" : "an anime";
-        const noun          = kind === "PERSON" ? "name"        : "title";
-        const possessive    = kind === "PERSON" ? "their"       : "its";
+    const pickDistinctTwo = (arr) => {
+        const idx1  = Math.floor(rng() * arr.length);
+        let idx2    = Math.floor(rng() * (arr.length - 1));
 
-        return [
-            () => (                                                     {kind, rule: "LEX",             lexRule : "ONE_WORD",                       text: `Name ${subject} with a one-word ${noun}`}),
-            () => (                                                     {kind, rule: "LEX",             lexRule : "TWO_WORDS",                      text: `Name ${subject} with a two-word ${noun}`}),
-            () => (                                                     {kind, rule: "LEX",             lexRule : "THREE_PLUS_WORDS",               text: `Name ${subject} whose ${noun} has 3 or more words`}),
-            () => (                                                     {kind, rule: "LEX",             lexRule : "FIVE_PLUS_WORDS",                text: `Name ${subject} whose ${noun} has 5 or more words`}),
-            () => (                                                     {kind, rule: "LEX",             lexRule : "ALLITERATION",                   text: `Name ${subject} whose first and last words in ${possessive} ${noun} start with the same letter`}),
-            () => (                                                     {kind, rule: "LEX",             lexRule : "DOUBLE_LETTER",                  text: `Name ${subject} whose ${noun} has doubled letters`}),
-            () => {const l  = pick(letters); return                     {kind, rule: "LEX",             lexRule : "STARTS_WITH",    lexVal  : l,    text: `Name ${subject} whose ${noun} starts with the letter ${l}`}},
-            () => {const l  = pick(letters); return                     {kind, rule: "LEX",             lexRule : "ENDS_WITH",      lexVal  : l,    text: `Name ${subject} whose ${noun} ends with the letter ${l}`}},
-            () => {const l1 = pick(letters), l2 = pick(letters); return {kind, rule: "LEX_STARTS_ENDS", lexVal  : l1,               lexVal2 : l2,   text: `Name ${subject} whose ${noun} starts with ${l1} and ends with ${l2}`}},
-            () => {const l  = pick(letters); return                     {kind, rule: "LEX",             lexRule : "HAS_LETTER",     lexVal  : l,    text: `Name ${subject} whose ${noun} contains the letter ${l}`}},
-            () => (                                                     {kind, rule: "LEX",             lexRule : "HAS_NUMBER",                     text: `Name ${subject} with a number in ${possessive} ${noun}`}),
-            () => (                                                     {kind, rule: "LEX",             lexRule : "HAS_PUNCTUATION",                text: `Name ${subject} with a punctuation or a symbol in ${possessive} ${noun}`})
-        ];
+        if (idx2 >= idx1) idx2 += 1;
+        return [arr[idx1], arr[idx2]];
     };
 
+    const buildLexPart = (type) => {switch (type) {
+            case "STARTS_WITH"      :
+            case "ENDS_WITH"        :
+            case "HAS_LETTER"       : return {type, val: pick(letters)};
+            case "STARTS_ENDS"      : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: l1, val2: l2}}
+            case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(letters);       return {type, val: l1, val2: l2}}
+            case "HAS_SUBSTRING"    : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: `${l1}${l2}`}}
+            default                 : return {type};
+    }};
+
+    const formatLexClause = (part, noun) => {
+        switch (part.type) {
+            case "ONE_WORD"         : return `has a one-word ${noun}`;
+            case "TWO_WORDS"        : return `has a two-word ${noun}`;
+            case "THREE_WORDS"      : return `has a three-word ${noun}`;
+            case "FOUR_WORDS"       : return `has a four-word ${noun}`;
+            case "FIVE_PLUS_WORDS"  : return `has 5+ words`;
+            case "ALLITERATION"     : return `has first and last ${noun} words starting with the same letter`;
+            case "DOUBLE_LETTER"    : return `has doubled letters`;
+            case "STARTS_WITH"      : return `starts with the letter ${part.val}`;
+            case "ENDS_WITH"        : return `ends with the letter ${part.val}`;
+            case "STARTS_ENDS"      : return `starts with ${part.val} and ends with ${part.val2}`;
+            case "HAS_LETTER"       : return `contains the letter ${part.val}`;
+            case "HAS_LETTERS"      : return `contains both letters ${part.val} and ${part.val2}`;
+            case "HAS_SUBSTRING"    : return `contains "${part.val}"`;
+            case "HAS_NUMBER"       : return `has a number`;
+            case "HAS_PUNCTUATION"  : return `has a punctuation or symbol`;
+            default                 : return "";
+        }
+    };
+
+    const formatLexStandaloneText = (kind, lexParts) => {
+        const subject   = kind === "PERSON" ? "a character" : "an anime";
+        const noun      = kind === "PERSON" ? "name"        : "title";
+
+        if (lexParts.length === 1) {
+            const p = lexParts[0];
+
+            if (p.type === "ONE_WORD")          return `Name ${subject} with a one-word ${noun}`;
+            if (p.type === "TWO_WORDS")         return `Name ${subject} with a two-word ${noun}`;
+            if (p.type === "THREE_WORDS")       return `Name ${subject} with a three-word ${noun}`;
+            if (p.type === "FOUR_WORDS")        return `Name ${subject} with a four-word ${noun}`;
+            if (p.type === "FIVE_PLUS_WORDS")   return `Name ${subject} whose ${noun} has 5+ words`;
+            if (p.type === "ALLITERATION")      return `Name ${subject} whose first and last words start with the same letter`;
+            if (p.type === "DOUBLE_LETTER")     return `Name ${subject} whose ${noun} has doubled letters`;
+            if (p.type === "STARTS_WITH")       return `Name ${subject} whose ${noun} starts with the letter ${p.val}`;
+            if (p.type === "ENDS_WITH")         return `Name ${subject} whose ${noun} ends with the letter ${p.val}`;
+            if (p.type === "STARTS_ENDS")       return `Name ${subject} whose ${noun} starts with ${p.val} and ends with ${p.val2}`;
+            if (p.type === "HAS_LETTER")        return `Name ${subject} whose ${noun} contains the letter ${p.val}`;
+            if (p.type === "HAS_LETTERS")       return `Name ${subject} whose ${noun} contains both letters ${p.val} and ${p.val2}`;
+            if (p.type === "HAS_SUBSTRING")     return `Name ${subject} whose ${noun} contains "${p.val}"`;
+            if (p.type === "HAS_NUMBER")        return `Name ${subject} with a number`;
+            if (p.type === "HAS_PUNCTUATION")   return `Name ${subject} with a punctuation or symbol`;
+        }
+
+        const c1 = formatLexClause(lexParts[0], noun);
+        const c2 = formatLexClause(lexParts[1], noun);
+
+        return `Name ${subject} that ${c1} and ${c2}`;
+    };
+
+    const formatLexIntersectionSuffix = (kind, part) => {
+        const noun = kind === "PERSON" ? "name" : "title";
+
+        switch (part.type) {
+            case "ONE_WORD"         : return `with a one-word ${noun}`;
+            case "TWO_WORDS"        : return `with a two-word ${noun}`;
+            case "THREE_WORDS"      : return `with a three-word ${noun}`;
+            case "FOUR_WORDS"       : return `with a four-word ${noun}`;
+            case "FIVE_PLUS_WORDS"  : return `whose ${noun} has 5+ words`;
+            case "ALLITERATION"     : return `whose first and last ${noun} words start with the same letter`;
+            case "DOUBLE_LETTER"    : return `whose ${noun} has doubled letters`;
+            case "STARTS_WITH"      : return `whose ${noun} starts with the letter ${part.val}`;
+            case "ENDS_WITH"        : return `whose ${noun} ends with the letter ${part.val}`;
+            case "STARTS_ENDS"      : return `whose ${noun} starts with ${part.val} and ends with ${part.val2}`;
+            case "HAS_LETTER"       : return `whose ${noun} contains the letter ${part.val}`;
+            case "HAS_LETTERS"      : return `whose ${noun} contains both letters ${part.val} and ${part.val2}`;
+            case "HAS_SUBSTRING"    : return `whose ${noun} contains "${part.val}"`;
+            case "HAS_NUMBER"       : return `with a number`;
+            case "HAS_PUNCTUATION"  : return `with a punctuation or symbol`;
+            default                 : return "";
+        }
+    };
+
+    const buildLexicalBuilders = (kind) => [
+        ...TABI_LEX_TYPES.map(type => () => {
+            const lexParts = [buildLexPart(type)];
+            return {kind, rule: "LEX", lexParts, text: formatLexStandaloneText(kind, lexParts)};
+        }),
+
+        ...TABI_LEX_COMBO_PAIRS.map(([typeA, typeB]) => () => {
+            const lexParts = [buildLexPart(typeA), buildLexPart(typeB)];
+            return {kind, rule: "LEX_COMBO", lexParts, text: formatLexStandaloneText(kind, lexParts)};
+        })
+    ];
+
+    const CATEGORY_META = {
+        GENRE       : {pool: genres,        prop: "genre",      hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from ${tabiWithArticle(v)} anime`                 : `Name ${tabiWithArticle(v)} anime`},
+        ERA         : {pool: eras,          prop: "era",        hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from an anime in ${tabiFormatEra(v)}`             : `Name an anime from ${tabiFormatEra(v)}`},
+        STUDIO      : {pool: studios,       prop: "studio",     hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from an anime made by ${v}`                       : `Name an anime made by ${v}`},
+        SOURCE      : {pool: sources,       prop: "source",     hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from an anime adapted from ${tabiWithArticle(v)}` : `Name an anime adapted from ${tabiWithArticle(v)}`},
+        FRANCHISE   : {pool: franchises,    prop: "franchise",  hasKeys: true,  text: (_, v) =>                     `Name a character from the ${v} franchise`},
+        TAG         : {pool: tags,          prop: "tag",        hasKeys: true,  text: (_, v) =>                     `Name an anime with the ${v} tag`}
+    };
+
+    const INTERSECTION_SPECS = {
+        GENRE_ERA           : (k, g,    e)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime in ${tabiFormatEra(e)}`                      : `Name ${tabiWithArticle(g)} anime from ${tabiFormatEra(e)}`,
+        GENRE_STUDIO        : (k, g,    s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime made by ${s}`                                : `Name ${tabiWithArticle(g)} anime made by ${s}`,
+        GENRE_SOURCE        : (k, g,    src)    => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`        : `Name ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`,
+        GENRE_FRANCHISE     : (_, g,    f)      =>                  `Name a character from ${tabiWithArticle(g)} anime in the ${f} franchise`,
+        GENRE_TAG           : (_, g,    t)      =>                  `Name ${tabiWithArticle(g)} anime with the ${t} tag`,
+        ERA_STUDIO          : (k, e,    s)      => k === "PERSON" ? `Name a character from an anime made by ${s} in ${tabiFormatEra(e)}`                            : `Name an anime made by ${s} from ${tabiFormatEra(e)}`,
+        SOURCE_ERA          : (k, src,  e)      => k === "PERSON" ? `Name a character from an anime adapted from ${tabiWithArticle(src)} in ${tabiFormatEra(e)}`    : `Name an anime adapted from ${tabiWithArticle(src)} from ${tabiFormatEra(e)}`,
+        ERA_FRANCHISE       : (_, e,    f)      =>                  `Name a character from the ${f} franchise in ${tabiFormatEra(e)}`,
+        ERA_TAG             : (_, e,    t)      =>                  `Name an anime with the ${t} tag from ${tabiFormatEra(e)}`,
+        SOURCE_STUDIO       : (k, src,  s)      => k === "PERSON" ? `Name a character from an anime made by ${s} adapted from ${tabiWithArticle(src)}`              : `Name an anime made by ${s} adapted from ${tabiWithArticle(src)}`,
+        STUDIO_FRANCHISE    : (_, s,    f)      =>                  `Name a character from the ${f} franchise made by ${s}`,
+        STUDIO_TAG          : (_, s,    t)      =>                  `Name an anime made by ${s} with the ${t} tag`,
+        SOURCE_FRANCHISE    : (_, src,  f)      =>                  `Name a character from the ${f} franchise adapted from ${tabiWithArticle(src)}`,
+        SOURCE_TAG          : (_, src,  t)      =>                  `Name an anime adapted from ${tabiWithArticle(src)} with the ${t} tag`
+    };
+
+    const buildKindBuilders = (kind) => {
+        const catKeys = kind === "PERSON" ? ["GENRE", "ERA", "STUDIO", "SOURCE", "FRANCHISE"] : ["GENRE", "ERA", "STUDIO", "SOURCE", "TAG"];
+
+        const singleBuilders = catKeys
+            .filter (cat => CATEGORY_META[cat].pool.length)
+            .map    (cat => () => {
+                const meta  = CATEGORY_META[cat];
+                const item  = pick(meta.pool);
+                const obj   = {kind, rule: cat, value: item.title, text: meta.text(kind, item.title)};
+
+                if (meta.hasKeys) obj.keys = item.eligibleKeys;
+                return obj;
+            });
+
+        const intersectionBuilders = [];
+
+        for (let a = 0; a < catKeys.length; a++) {
+            for (let b = a + 1; b < catKeys.length; b++) {
+                const catA  = catKeys[a];
+                const catB  = catKeys[b];
+                const metaA = CATEGORY_META[catA];
+                const metaB = CATEGORY_META[catB];
+
+                if (!metaA.pool.length || !metaB.pool.length) continue;
+
+                const forwardKey    = `${catA}_${catB}`;
+                const reverseKey    = `${catB}_${catA}`;
+                const isReverse     = !INTERSECTION_SPECS[forwardKey];
+
+                const ruleKey                   = isReverse ? reverseKey        : forwardKey;
+                const [firstMeta, secondMeta]   = isReverse ? [metaB, metaA]    : [metaA, metaB];
+
+                intersectionBuilders.push(() => {
+                    const item1 = pick(firstMeta    .pool);
+                    const item2 = pick(secondMeta   .pool);
+
+                    const obj = {
+                        kind,
+                        rule                : `INT_${ruleKey}`,
+                        [firstMeta  .prop]  : item1.title,
+                        [secondMeta .prop]  : item2.title,
+                        text                : INTERSECTION_SPECS[ruleKey](kind, item1.title, item2.title)
+                    };
+
+                    if      (firstMeta  .hasKeys && secondMeta.hasKeys) {obj.keysA  = item1.eligibleKeys; obj.keysB = item2.eligibleKeys}
+                    else if (firstMeta  .hasKeys)                       obj.keys    = item1.eligibleKeys;
+                    else if (secondMeta .hasKeys)                       obj.keys    = item2.eligibleKeys;
+
+                    return obj;
+                });
+            }
+        }
+
+        for (const cat of catKeys) {
+            const meta = CATEGORY_META[cat];
+            if (!meta.pool.length) continue;
+
+            for (const lexType of TABI_LEX_TYPES) {intersectionBuilders.push(() => {
+                const item      = pick(meta.pool);
+                const lexParts  = [buildLexPart(lexType)];
+
+                const obj      = {
+                    kind,
+                    rule        : `INT_LEX_${cat}`,
+                    [meta.prop] : item.title,
+                    lexParts,
+                    text        : `${meta.text(kind, item.title)} ${formatLexIntersectionSuffix(kind, lexParts[0])}`
+                };
+
+                if (meta.hasKeys) obj.keys = item.eligibleKeys;
+                return obj;
+            })}
+        }
+
+        return {singleBuilders, intersectionBuilders, lexicalBuilders: buildLexicalBuilders(kind)};
+    };
+
+    const buildersByKind = {PERSON: buildKindBuilders("PERSON"), WORK: buildKindBuilders("WORK")};
+
     for (let i = 0; i < cfg.qCount; i++) {
-        const kind = types[i];
+        const kind                                                      = types[i];
+        const {singleBuilders, intersectionBuilders, lexicalBuilders}   = buildersByKind[kind];
+        const buckets                                                   = [singleBuilders, intersectionBuilders, lexicalBuilders].filter(b => b.length);
 
-        if (kind === "PERSON") {
-            const singleBuilders = [
-                genres      .length     ? () => {const g    = pick(genres);     return {kind: "PERSON", rule: "GENRE",      value: g.title,                         text: `Name a character from ${tabiWithArticle(g.title)} anime`}}                   : null,
-                eras        .length     ? () => {const e    = pick(eras);       return {kind: "PERSON", rule: "ERA",        value: e.title, keys: e.eligibleKeys,   text: `Name a character from an anime in ${tabiFormatEra(e.title)}`}}               : null,
-                studios     .length     ? () => {const s    = pick(studios);    return {kind: "PERSON", rule: "STUDIO",     value: s.title, keys: s.eligibleKeys,   text: `Name a character from an anime made by ${s.title}`}}                         : null,
-                sources     .length     ? () => {const src  = pick(sources);    return {kind: "PERSON", rule: "SOURCE",     value: src.title,                       text: `Name a character from an anime adapted from ${tabiWithArticle(src.title)}`}} : null,
-                franchises  .length     ? () => {const f    = pick(franchises); return {kind: "PERSON", rule: "FRANCHISE",  value: f.title, keys: f.eligibleKeys,   text: `Name a character from the ${f.title} franchise`}}                            : null
-            ].filter(Boolean);
+        if (buckets.length) {
+            const eligibleIndices   = buckets.map((_, idx) => idx).filter(idx => buckets.length === 1 || idx !== lastBucketIdx);
+            const chosenBucketIdx   = pick(eligibleIndices);
+            lastBucketIdx           = chosenBucketIdx;
 
-            const intersectionBuilders = [
-                (genres     .length && eras         .length)    ? () => {const g   = pick(genres),      e   = pick(eras);       return {kind: "PERSON", rule: "INT_GENRE_ERA",          genre     : g.title,      era       : e.title,                      keys    : e.eligibleKeys,                           text: `Name a character from ${tabiWithArticle(g.title)} anime in ${tabiFormatEra(e.title)}`}}                      : null,
-                (genres     .length && studios      .length)    ? () => {const g   = pick(genres),      s   = pick(studios);    return {kind: "PERSON", rule: "INT_GENRE_STUDIO",       genre     : g.title,      studio    : s.title,                      keys    : s.eligibleKeys,                           text: `Name a character from ${tabiWithArticle(g.title)} anime made by ${s.title}`}}                                : null,
-                (genres     .length && sources      .length)    ? () => {const g   = pick(genres),      src = pick(sources);    return {kind: "PERSON", rule: "INT_GENRE_SOURCE",       genre     : g.title,      source    : src.title,                                                                        text: `Name a character from ${tabiWithArticle(g.title)} anime adapted from ${tabiWithArticle(src.title)}`}}        : null,
-                (genres     .length && franchises   .length)    ? () => {const g   = pick(genres),      f   = pick(franchises); return {kind: "PERSON", rule: "INT_GENRE_FRANCHISE",    genre     : g.title,      franchise : f.title,                      keys    : f.eligibleKeys,                           text: `Name a character from ${tabiWithArticle(g.title)} anime in the ${f.title} franchise`}}                       : null,
-                (eras       .length && studios      .length)    ? () => {const e   = pick(eras),        s   = pick(studios);    return {kind: "PERSON", rule: "INT_ERA_STUDIO",         era       : e.title,      studio    : s.title,                      keysA   : e.eligibleKeys, keysB: s.eligibleKeys,    text: `Name a character from an anime made by ${s.title} in ${tabiFormatEra(e.title)}`}}                            : null,
-                (eras       .length && sources      .length)    ? () => {const e   = pick(eras),        src = pick(sources);    return {kind: "PERSON", rule: "INT_SOURCE_ERA",         source    : src.title,    era       : e.title,                      keys    : e.eligibleKeys,                           text: `Name a character from an anime adapted from ${tabiWithArticle(src.title)} in ${tabiFormatEra(e.title)}`}}    : null,
-                (eras       .length && franchises   .length)    ? () => {const e   = pick(eras),        f   = pick(franchises); return {kind: "PERSON", rule: "INT_ERA_FRANCHISE",      era       : e.title,      franchise : f.title,                      keysA   : e.eligibleKeys, keysB: f.eligibleKeys,    text: `Name a character from the ${f.title} franchise in ${tabiFormatEra(e.title)}`}}                               : null,
-                (studios    .length && sources      .length)    ? () => {const s   = pick(studios),     src = pick(sources);    return {kind: "PERSON", rule: "INT_SOURCE_STUDIO",      source    : src.title,    studio    : s.title,                      keys    : s.eligibleKeys,                           text: `Name a character from an anime made by ${s.title} adapted from ${tabiWithArticle(src.title)}`}}              : null,
-                (studios    .length && franchises   .length)    ? () => {const s   = pick(studios),     f   = pick(franchises); return {kind: "PERSON", rule: "INT_STUDIO_FRANCHISE",   studio    : s.title,      franchise : f.title,                      keysA   : s.eligibleKeys, keysB: f.eligibleKeys,    text: `Name a character from the ${f.title} franchise made by ${s.title}`}}                                         : null,
-                (sources    .length && franchises   .length)    ? () => {const src = pick(sources),     f   = pick(franchises); return {kind: "PERSON", rule: "INT_SOURCE_FRANCHISE",   source    : src.title,    franchise : f.title,                      keys    : f.eligibleKeys,                           text: `Name a character from the ${f.title} franchise adapted from ${tabiWithArticle(src.title)}`}}                 : null,
-                genres      .length                             ? () => {const g    = pick(genres),     l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_GENRE",          genre     : g.title,      lexRule   : "STARTS_WITH",    lexVal: l,                                                      text: `Name a character from ${tabiWithArticle(g.title)} anime whose name starts with ${l}`}}                       : null,
-                eras        .length                             ? () => {const e    = pick(eras),       l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_ERA",            era       : e.title,      lexRule   : "STARTS_WITH",    lexVal: l,  keys    : e.eligibleKeys,                           text: `Name a character from an anime in ${tabiFormatEra(e.title)} whose name starts with ${l}`}}                   : null,
-                studios     .length                             ? () => {const s    = pick(studios),    l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_STUDIO",         studio    : s.title,      lexRule   : "STARTS_WITH",    lexVal: l,  keys    : s.eligibleKeys,                           text: `Name a character from an anime made by ${s.title} whose name starts with ${l}`}}                             : null,
-                sources     .length                             ? () => {const src  = pick(sources),    l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_SOURCE",         source    : src.title,    lexRule   : "STARTS_WITH",    lexVal: l,                                                      text: `Name a character from an anime adapted from ${tabiWithArticle(src.title)} whose name starts with ${l}`}}     : null,
-                franchises  .length                             ? () => {const f    = pick(franchises), l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_FRANCHISE",      franchise : f.title,      lexRule   : "STARTS_WITH",    lexVal: l,  keys    : f.eligibleKeys,                           text: `Name a character from the ${f.title} franchise whose name starts with ${l}`}}                                : null
-            ].filter(Boolean);
-
-            const lexicalBuilders   = buildLexicalBuilders(kind);
-            const buckets           = [singleBuilders, intersectionBuilders, lexicalBuilders].filter(b => b.length);
-
-            if (buckets.length) {
-                const eligibleIndices   = buckets.map((_, idx) => idx).filter(idx => buckets.length === 1 || idx !== lastBucketIdx);
-                const chosenBucketIdx   = pick(eligibleIndices);
-                lastBucketIdx           = chosenBucketIdx;
-
-                prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria, cfg.maxStep, dow === 0 ? 1 : 5));
-            }
-        } else {
-            const singleBuilders = [
-                genres  .length ? () => {const g    = pick(genres);     return {kind: "WORK", rule: "GENRE",  value: g.title,                           text: `Name ${tabiWithArticle(g.title)} anime`}}                    : null,
-                eras    .length ? () => {const e    = pick(eras);       return {kind: "WORK", rule: "ERA",    value: e.title,   keys: e.eligibleKeys,   text: `Name an anime from ${tabiFormatEra(e.title)}`}}              : null,
-                studios .length ? () => {const s    = pick(studios);    return {kind: "WORK", rule: "STUDIO", value: s.title,   keys: s.eligibleKeys,   text: `Name an anime made by ${s.title}`}}                          : null,
-                sources .length ? () => {const src  = pick(sources);    return {kind: "WORK", rule: "SOURCE", value: src.title,                         text: `Name an anime adapted from ${tabiWithArticle(src.title)}`}}  : null,
-                tags    .length ? () => {const t    = pick(tags);       return {kind: "WORK", rule: "TAG",    value: t.title,   keys: t.eligibleKeys,   text: `Name an anime with the ${t.title} tag`}}                     : null
-            ].filter(Boolean);
-
-            const intersectionBuilders = [
-                (genres     .length && eras     .length)    ? () => {const g    = pick(genres),     e   = pick(eras);       return {kind: "WORK", rule: "INT_GENRE_ERA",        genre   : g.title,      era     : e.title,                      keys    : e.eligibleKeys,                           text: `Name ${tabiWithArticle(g.title)} anime from ${tabiFormatEra(e.title)}`}}                     : null,
-                (genres     .length && studios  .length)    ? () => {const g    = pick(genres),     s   = pick(studios);    return {kind: "WORK", rule: "INT_GENRE_STUDIO",     genre   : g.title,      studio  : s.title,                      keys    : s.eligibleKeys,                           text: `Name ${tabiWithArticle(g.title)} anime made by ${s.title}`}}                                 : null,
-                (genres     .length && sources  .length)    ? () => {const g    = pick(genres),     src = pick(sources);    return {kind: "WORK", rule: "INT_GENRE_SOURCE",     genre   : g.title,      source  : src.title,                                                                        text: `Name ${tabiWithArticle(g.title)} anime adapted from ${tabiWithArticle(src.title)}`}}         : null,
-                (genres     .length && tags     .length)    ? () => {const g    = pick(genres),     t   = pick(tags);       return {kind: "WORK", rule: "INT_GENRE_TAG",        genre   : g.title,      tag     : t.title,                      keys    : t.eligibleKeys,                           text: `Name ${tabiWithArticle(g.title)} anime with the ${t.title} tag`}}                            : null,
-                (eras       .length && studios  .length)    ? () => {const e    = pick(eras),       s   = pick(studios);    return {kind: "WORK", rule: "INT_ERA_STUDIO",       era     : e.title,      studio  : s.title,                      keysA   : e.eligibleKeys, keysB: s.eligibleKeys,    text: `Name an anime made by ${s.title} from ${tabiFormatEra(e.title)}`}}                           : null,
-                (eras       .length && sources  .length)    ? () => {const e    = pick(eras),       src = pick(sources);    return {kind: "WORK", rule: "INT_SOURCE_ERA",       source  : src.title,    era     : e.title,                      keys    : e.eligibleKeys,                           text: `Name an anime adapted from ${tabiWithArticle(src.title)} from ${tabiFormatEra(e.title)}`}}   : null,
-                (eras       .length && tags     .length)    ? () => {const e    = pick(eras),       t   = pick(tags);       return {kind: "WORK", rule: "INT_ERA_TAG",          era     : e.title,      tag     : t.title,                      keysA   : e.eligibleKeys, keysB: t.eligibleKeys,    text: `Name an anime with the ${t.title} tag from ${tabiFormatEra(e.title)}`}}                      : null,
-                (studios    .length && sources  .length)    ? () => {const s    = pick(studios),    src = pick(sources);    return {kind: "WORK", rule: "INT_SOURCE_STUDIO",    source  : src.title,    studio  : s.title,                      keys    : s.eligibleKeys,                           text: `Name an anime made by ${s.title} adapted from ${tabiWithArticle(src.title)}`}}               : null,
-                (studios    .length && tags     .length)    ? () => {const s    = pick(studios),    t   = pick(tags);       return {kind: "WORK", rule: "INT_STUDIO_TAG",       studio  : s.title,      tag     : t.title,                      keysA   : s.eligibleKeys, keysB: t.eligibleKeys,    text: `Name an anime made by ${s.title} with the ${t.title} tag`}}                                  : null,
-                (sources    .length && tags     .length)    ? () => {const src  = pick(sources),    t   = pick(tags);       return {kind: "WORK", rule: "INT_SOURCE_TAG",       source  : src.title,    tag     : t.title,                      keys    : t.eligibleKeys,                           text: `Name an anime adapted from ${tabiWithArticle(src.title)} with the ${t.title} tag`}}          : null,
-                genres      .length                         ? () => {const g    = pick(genres),     l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_GENRE",        genre   : g.title,      lexRule : "STARTS_WITH",    lexVal: l,                                                      text: `Name ${tabiWithArticle(g.title)} anime whose title starts with ${l}`}}                       : null,
-                eras        .length                         ? () => {const e    = pick(eras),       l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_ERA",          era     : e.title,      lexRule : "STARTS_WITH",    lexVal: l,  keys    : e.eligibleKeys,                           text: `Name an anime from ${tabiFormatEra(e.title)} whose title starts with ${l}`}}                 : null,
-                studios     .length                         ? () => {const s    = pick(studios),    l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_STUDIO",       studio  : s.title,      lexRule : "STARTS_WITH",    lexVal: l,  keys    : s.eligibleKeys,                           text: `Name an anime made by ${s.title} whose title starts with ${l}`}}                             : null,
-                sources     .length                         ? () => {const src  = pick(sources),    l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_SOURCE",       source  : src.title,    lexRule : "STARTS_WITH",    lexVal: l,                                                      text: `Name an anime adapted from ${tabiWithArticle(src.title)} whose title starts with ${l}`}}     : null,
-                tags        .length                         ? () => {const t    = pick(tags),       l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_TAG",          tag     : t.title,      lexRule : "STARTS_WITH",    lexVal: l,  keys    : t.eligibleKeys,                           text: `Name an anime with the ${t.title} tag whose title starts with ${l}`}}                        : null
-            ].filter(Boolean);
-
-            const lexicalBuilders   = buildLexicalBuilders(kind);
-            const buckets           = [singleBuilders, intersectionBuilders, lexicalBuilders].filter(b => b.length);
-
-            if (buckets.length) {
-                const eligibleIndices   = buckets.map((_, idx) => idx).filter(idx => buckets.length === 1 || idx !== lastBucketIdx);
-                const chosenBucketIdx   = pick(eligibleIndices);
-                lastBucketIdx           = chosenBucketIdx;
-
-                prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria, cfg.maxStep, dow === 0 ? 1 : 5));
-            }
+            prompts.push(tabiPickValidPrompt(rng, buckets[chosenBucketIdx], usedSignatures, usedCriteria, cfg.maxStep, dow === 0 ? 1 : 5));
         }
     }
 

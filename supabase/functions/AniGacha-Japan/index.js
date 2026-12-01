@@ -1706,8 +1706,33 @@ serve(async (req) => {
                 0: {route: "Loop",  qCount: 6, target: 30, maxStep: 30, types: null}
             };
 
-            const cfg = DAY_CONFIG[dow];
-            const rng = mulberry32(hashSeed(`anigacha-tabi-${dailyBanners.jstDate}`));
+            const cfg                   = DAY_CONFIG[dow];
+            const rng                   = mulberry32(hashSeed(`anigacha-tabi-${dailyBanners.jstDate}`));
+            const TABI_LEX_WORD_COUNTS  = ["ONE_WORD", "TWO_WORDS", "THREE_WORDS", "FOUR_WORDS", "FIVE_PLUS_WORDS"];
+            const TABI_LEX_POSITIONAL   = ["STARTS_WITH", "ENDS_WITH", "STARTS_ENDS"];
+            const TABI_LEX_CONTAINS     = ["HAS_LETTER", "HAS_LETTERS", "HAS_SUBSTRING"];
+            const TABI_LEX_TYPES        = [...TABI_LEX_WORD_COUNTS, "ALLITERATION", "DOUBLE_LETTER", ...TABI_LEX_POSITIONAL, ...TABI_LEX_CONTAINS, "HAS_NUMBER", "HAS_PUNCTUATION"];
+
+            const isValidLexCombo = (typeA, typeB) => {
+                if (typeA === typeB)                                                                                            return false;
+                if (TABI_LEX_WORD_COUNTS    .includes(typeA) && TABI_LEX_WORD_COUNTS    .includes(typeB))                       return false;
+                if (TABI_LEX_POSITIONAL     .includes(typeA) && TABI_LEX_POSITIONAL     .includes(typeB))                       return false;
+                if (TABI_LEX_CONTAINS       .includes(typeA) && TABI_LEX_CONTAINS       .includes(typeB))                       return false;
+                if ((typeA === "ONE_WORD" && typeB === "ALLITERATION") || (typeB === "ONE_WORD" && typeA === "ALLITERATION"))   return false;
+                                                                                                                                return true;
+            };
+
+            const TABI_LEX_COMBO_PAIRS = (() => {
+                const pairs = [];
+
+                for (let i = 0; i < TABI_LEX_TYPES.length; i++) {
+                    for (let j = i + 1; j < TABI_LEX_TYPES.length; j++) {
+                        if (isValidLexCombo(TABI_LEX_TYPES[i], TABI_LEX_TYPES[j])) pairs.push([TABI_LEX_TYPES[i], TABI_LEX_TYPES[j]]);
+                    }
+                }
+
+                return pairs;
+            })();
 
             const firstAlpha = (str) => {
                 const m = String(str || "").trim().match(/[A-Za-z]/);
@@ -1719,32 +1744,40 @@ serve(async (req) => {
                 return m ? m[0].toUpperCase() : null;
             };
 
-            const checkLexicalRule = (rawStrings, lexRule, lexVal) => {
+            const checkSingleLexPart = (str, part) => {
+                const words = str.split(/\s+/).filter(Boolean);
+
+                switch (part.type) {
+                    case "ONE_WORD"         : return words.length ===   1;
+                    case "TWO_WORDS"        : return words.length ===   2;
+                    case "THREE_WORDS"      : return words.length ===   3;
+                    case "FOUR_WORDS"       : return words.length ===   4;
+                    case "FIVE_PLUS_WORDS"  : return words.length >=    5;
+                    case "ALLITERATION"     : return words.length >=    2                   && firstAlpha(words[0]) !== null && firstAlpha(words[0]) === firstAlpha(words[words.length - 1]);
+                    case "DOUBLE_LETTER"    : return /([A-Za-z])\1/i    .test(str);
+                    case "STARTS_WITH"      : return firstAlpha (str) === part.val;
+                    case "ENDS_WITH"        : return lastAlpha  (str) === part.val;
+                    case "STARTS_ENDS"      : return firstAlpha (str) === part.val          && lastAlpha(str) === part.val2;
+                    case "HAS_LETTER"       : return str.toUpperCase().includes(part.val);
+                    case "HAS_LETTERS"      : return str.toUpperCase().includes(part.val)   && str.toUpperCase().includes(part.val2);
+                    case "HAS_SUBSTRING"    : return str.toUpperCase().includes(part.val);
+                    case "HAS_NUMBER"       : return /\d/               .test(str);
+                    case "HAS_PUNCTUATION"  : return /[^\p{L}\p{N}\s]/u .test(str);
+                    default                 : return false;
+                }
+            };
+
+            const checkLexicalRule = (rawStrings, lexParts) => {
                 const strings = (rawStrings || []).filter(Boolean).map(s => String(s).trim());
-                if (!strings.length) return false;
-
-                return strings.some(str => {
-                    const words = str.split(/\s+/).filter(Boolean);
-
-                    if (lexRule === "ONE_WORD")         return words.length === 1;
-                    if (lexRule === "TWO_WORDS")        return words.length === 2;
-                    if (lexRule === "THREE_PLUS_WORDS") return words.length >=  3;
-                    if (lexRule === "FIVE_PLUS_WORDS")  return words.length >=  5;
-                    if (lexRule === "ALLITERATION")     return words.length >=  2 && firstAlpha(words[0]) !== null && firstAlpha(words[0]) === firstAlpha(words[words.length - 1]);
-                    if (lexRule === "DOUBLE_LETTER")    return /([A-Za-z])\1/i          .test(str);
-                    if (lexRule === "STARTS_WITH")      return firstAlpha   (str) === lexVal;
-                    if (lexRule === "ENDS_WITH")        return lastAlpha    (str) === lexVal;
-                    if (lexRule === "HAS_LETTER")       return new RegExp(lexVal, "i")  .test(str);
-                    if (lexRule === "HAS_NUMBER")       return /\d/                     .test(str);
-                    if (lexRule === "HAS_PUNCTUATION")  return /[^\p{L}\p{N}\s]/u       .test(str);
-
-                    return false;
-                });
+                if (!strings.length || !Array.isArray(lexParts) || !lexParts.length) return false;
+                return strings.some(str => lexParts.every(part => checkSingleLexPart(str, part)));
             };
 
             const hasGenre = (target, g) => Array.isArray(target.genres) ? target.genres.includes(g) : Boolean(target.genres?.has?.(g));
 
             const checkPromptRule = (prompt, target, idxSetItem) => {
+                const targetStrings = prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english];
+
                 if (prompt.rule === "GENRE")                                                                                                    return hasGenre(target, prompt.value);
                 if (prompt.rule === "SOURCE")                                                                                                   return target.source === prompt.value;
                 if (["ERA", "STUDIO", "FRANCHISE", "TAG"].includes(prompt.rule))                                                                return Boolean(prompt.idxs?.has(idxSetItem));
@@ -1752,29 +1785,23 @@ serve(async (req) => {
                 if (prompt.rule === "INT_GENRE_SOURCE")                                                                                         return hasGenre(target, prompt.genre)           && target.source === prompt.source;
                 if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_FRANCHISE", "INT_SOURCE_TAG"]                   .includes(prompt.rule)) return target.source === prompt.source          && Boolean(prompt.idxs?.has(idxSetItem));
                 if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_ERA_TAG", "INT_STUDIO_FRANCHISE", "INT_STUDIO_TAG"]    .includes(prompt.rule)) return Boolean(prompt.idxsA?.has(idxSetItem))   && Boolean(prompt.idxsB?.has(idxSetItem));
-                if (prompt.rule === "INT_LEX_GENRE")                                                                                            return hasGenre(target, prompt.genre)           && checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexRule, prompt.lexVal);
-                if (prompt.rule === "INT_LEX_SOURCE")                                                                                           return target.source === prompt.source          && checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexRule, prompt.lexVal);
-                if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE", "INT_LEX_TAG"]                               .includes(prompt.rule)) return Boolean(prompt.idxs?.has(idxSetItem))    && checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexRule, prompt.lexVal);
-
-                if (prompt.rule === "LEX") {
-                    const strings = prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english];
-                    return checkLexicalRule(strings, prompt.lexRule, prompt.lexVal);
-                }
-
-                if (prompt.rule === "LEX_STARTS_ENDS") {
-                    const strings = (prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english]).filter(Boolean);
-                    return strings.some(str => firstAlpha(str) === prompt.lexVal && lastAlpha(str) === prompt.lexVal2);
-                }
+                if (prompt.rule === "INT_LEX_GENRE")                                                                                            return hasGenre(target, prompt.genre)           && checkLexicalRule(targetStrings, prompt.lexParts);
+                if (prompt.rule === "INT_LEX_SOURCE")                                                                                           return target.source === prompt.source          && checkLexicalRule(targetStrings, prompt.lexParts);
+                if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE", "INT_LEX_TAG"]                               .includes(prompt.rule)) return Boolean(prompt.idxs?.has(idxSetItem))    && checkLexicalRule(targetStrings, prompt.lexParts);
+                if (prompt.rule === "LEX" || prompt.rule === "LEX_COMBO")                                                                       return checkLexicalRule(targetStrings, prompt.lexParts);
 
                 return false;
             };
 
-            const getPromptSignature = (p) => [p.kind, p.rule, p.value, p.genre, p.era, p.studio, p.source, p.franchise, p.tag, p.lexRule, p.lexVal, p.lexVal2].filter(Boolean).join("|");
+            const getPromptSignature = (p) => {
+                const lexSig = (p.lexParts || []).map(lp => [lp.type, lp.val, lp.val2].filter(Boolean).join(":")).join("+");
+                return [p.kind, p.rule, p.value, p.genre, p.era, p.studio, p.source, p.franchise, p.tag, lexSig].filter(Boolean).join("|");
+            };
 
             const getPromptCriteria = (p) => {
                 const criteria = [];
 
-                if (["GENRE", "ERA", "STUDIO", "SOURCE", "FRANCHISE", "TAG"].includes(p.rule) && p.value)   criteria.push(`${p.rule}:${p.value}`)
+                if (["GENRE", "ERA", "STUDIO", "SOURCE", "FRANCHISE", "TAG"].includes(p.rule) && p.value)   criteria.push(`${p.rule}:${p.value}`);
                 if (p.genre)                                                                                criteria.push(`GENRE:${p.genre}`);
                 if (p.era)                                                                                  criteria.push(`ERA:${p.era}`);
                 if (p.studio)                                                                               criteria.push(`STUDIO:${p.studio}`);
@@ -1782,14 +1809,11 @@ serve(async (req) => {
                 if (p.franchise)                                                                            criteria.push(`FRANCHISE:${p.franchise}`);
                 if (p.tag)                                                                                  criteria.push(`TAG:${p.tag}`);
 
-                if (p.rule === "LEX_STARTS_ENDS") {
-                    criteria.push("LEX:LEX_STARTS_ENDS");
+                for (const lp of (p.lexParts || [])) {
+                    criteria.push(`LEX:${lp.type}`);
 
-                    if (p.lexVal)   criteria.push(`LEX_VAL:${p.lexVal}`);
-                    if (p.lexVal2)  criteria.push(`LEX_VAL:${p.lexVal2}`);
-                } else if (p.lexRule) {
-                    criteria.push(`LEX:${p.lexRule}`);
-                    if (p.lexVal) criteria.push(`LEX_VAL:${p.lexVal}`);
+                    if (lp.val)     criteria.push(`LEX_VAL:${lp.val}`);
+                    if (lp.val2)    criteria.push(`LEX_VAL:${lp.val2}`);
                 }
 
                 return criteria;
@@ -1896,8 +1920,8 @@ serve(async (req) => {
                     const arr = ["PERSON", "PERSON", "PERSON", "WORK", "WORK", "WORK"];
 
                     for (let i = arr.length - 1; i > 0; i--) {
-                        const j = Math.floor(rng() * (i + 1));
-                        [arr[i], arr[j]] = [arr[j], arr[i]];
+                        const j             = Math.floor(rng() * (i + 1));
+                        [arr[i], arr[j]]    = [arr[j], arr[i]];
                     }
 
                     return arr;
@@ -1916,98 +1940,128 @@ serve(async (req) => {
                 const letters           = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
                 const pick              = (arr) => arr[Math.floor(rng() * arr.length)];
 
+                const pickDistinctTwo = (arr) => {
+                    const idx1  = Math.floor(rng() * arr.length);
+                    let idx2    = Math.floor(rng() * (arr.length - 1));
+
+                    if (idx2 >= idx1) idx2 += 1;
+                    return [arr[idx1], arr[idx2]];
+                };
+
+                const buildLexPart = (type) => {
+                    switch (type) {
+                        case "STARTS_WITH"      :
+                        case "ENDS_WITH"        :
+                        case "HAS_LETTER"       : return {type, val: pick(letters)};
+                        case "STARTS_ENDS"      : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: l1, val2: l2}}
+                        case "HAS_LETTERS"      : {const [l1, l2] = pickDistinctTwo(letters);       return {type, val: l1, val2: l2}}
+                        case "HAS_SUBSTRING"    : {const l1 = pick(letters), l2 = pick(letters);    return {type, val: `${l1}${l2}`}}
+                        default                 : return {type};
+                    }
+                };
+
                 const buildLexicalBuilders = (kind) => [
-                    () => ({kind, rule: "LEX", lexRule: "ONE_WORD"}),
-                    () => ({kind, rule: "LEX", lexRule: "TWO_WORDS"}),
-                    () => ({kind, rule: "LEX", lexRule: "THREE_PLUS_WORDS"}),
-                    () => ({kind, rule: "LEX", lexRule: "FIVE_PLUS_WORDS"}),
-                    () => ({kind, rule: "LEX", lexRule: "ALLITERATION"}),
-                    () => ({kind, rule: "LEX", lexRule: "DOUBLE_LETTER"}),
-                    () => ({kind, rule: "LEX", lexRule: "STARTS_WITH",  lexVal: pick(letters)}),
-                    () => ({kind, rule: "LEX", lexRule: "ENDS_WITH",    lexVal: pick(letters)}),
-                    () => ({kind, rule: "LEX_STARTS_ENDS",              lexVal: pick(letters), lexVal2: pick(letters)}),
-                    () => ({kind, rule: "LEX", lexRule: "HAS_LETTER",   lexVal: pick(letters)}),
-                    () => ({kind, rule: "LEX", lexRule: "HAS_NUMBER"}),
-                    () => ({kind, rule: "LEX", lexRule: "HAS_PUNCTUATION"})
+                    ...TABI_LEX_TYPES       .map(type               => () => ({kind, rule: "LEX",       lexParts: [buildLexPart(type)]})),
+                    ...TABI_LEX_COMBO_PAIRS .map(([typeA, typeB])   => () => ({kind, rule: "LEX_COMBO", lexParts: [buildLexPart(typeA), buildLexPart(typeB)]}))
                 ];
 
+                const CATEGORY_META = {
+                    GENRE       : {pool: genres,        prop: "genre",      hasIdxs: false},
+                    ERA         : {pool: eras,          prop: "era",        hasIdxs: true},
+                    STUDIO      : {pool: studios,       prop: "studio",     hasIdxs: true},
+                    SOURCE      : {pool: sources,       prop: "source",     hasIdxs: false},
+                    FRANCHISE   : {pool: franchises,    prop: "franchise",  hasIdxs: true},
+                    TAG         : {pool: tags,          prop: "tag",        hasIdxs: true}
+                };
+
+                const REVERSE_PAIRS = new Set(["ERA_SOURCE", "STUDIO_SOURCE", "FRANCHISE_SOURCE", "TAG_SOURCE"]);
+
+                const buildKindBuilders = (kind) => {
+                    const catKeys = kind === "PERSON" ? ["GENRE", "ERA", "STUDIO", "SOURCE", "FRANCHISE"] : ["GENRE", "ERA", "STUDIO", "SOURCE", "TAG"];
+
+                    const singleBuilders = catKeys
+                        .filter (cat => CATEGORY_META[cat].pool.length)
+                        .map    (cat => () => {
+                            const meta  = CATEGORY_META[cat];
+                            const item  = pick(meta.pool);
+                            const obj   = {kind, rule: cat, value: item.title};
+
+                            if (meta.hasIdxs) obj.idxs = new Set(item.idxs);
+                            return obj;
+                        });
+
+                    const intersectionBuilders = [];
+
+                    for (let a = 0; a < catKeys.length; a++) {
+                        for (let b = a + 1; b < catKeys.length; b++) {
+                            const catA  = catKeys[a];
+                            const catB  = catKeys[b];
+                            const metaA = CATEGORY_META[catA];
+                            const metaB = CATEGORY_META[catB];
+
+                            if (!metaA.pool.length || !metaB.pool.length) continue;
+                            const isReverse = REVERSE_PAIRS.has(`${catA}_${catB}`);
+
+                            const [firstCat,    secondCat]  = isReverse ? [catB,    catA]   : [catA,    catB];
+                            const [firstMeta,   secondMeta] = isReverse ? [metaB,   metaA]  : [metaA,   metaB];
+
+                            intersectionBuilders.push(() => {
+                                const item1 = pick(firstMeta    .pool);
+                                const item2 = pick(secondMeta   .pool);
+
+                                const obj = {
+                                    kind,
+                                    rule                : `INT_${firstCat}_${secondCat}`,
+                                    [firstMeta  .prop]  : item1.title,
+                                    [secondMeta .prop]  : item2.title
+                                };
+
+                                if      (firstMeta  .hasIdxs && secondMeta.hasIdxs) {obj.idxsA  = new Set(item1.idxs); obj.idxsB = new Set(item2.idxs)}
+                                else if (firstMeta  .hasIdxs)                       obj.idxs    = new Set(item1.idxs);
+                                else if (secondMeta .hasIdxs)                       obj.idxs    = new Set(item2.idxs);
+
+                                return obj;
+                            });
+                        }
+                    }
+
+                    for (const cat of catKeys) {
+                        const meta = CATEGORY_META[cat];
+                        if (!meta.pool.length) continue;
+
+                        for (const lexType of TABI_LEX_TYPES) {
+                            intersectionBuilders.push(() => {
+                                const item = pick(meta.pool);
+
+                                const obj = {
+                                    kind,
+                                    rule        : `INT_LEX_${cat}`,
+                                    [meta.prop] : item.title,
+                                    lexParts    : [buildLexPart(lexType)]
+                                };
+
+                                if (meta.hasIdxs) obj.idxs = new Set(item.idxs);
+                                return obj;
+                            });
+                        }
+                    }
+
+                    return {singleBuilders, intersectionBuilders, lexicalBuilders: buildLexicalBuilders(kind)};
+                };
+
+                const buildersByKind = {PERSON: buildKindBuilders("PERSON"), WORK: buildKindBuilders("WORK")};
+
                 for (let i = 0; i < cfg.qCount; i++) {
-                    const kind = types[i];
+                    const kind                                                      = types[i];
+                    const {singleBuilders, intersectionBuilders, lexicalBuilders}   = buildersByKind[kind];
+                    const buckets                                                   = [singleBuilders, intersectionBuilders, lexicalBuilders].filter(b => b.length);
 
-                    if (kind === "PERSON") {
-                        const singleBuilders = [
-                            genres      .length     ? () => {const g    = pick(genres);     return {kind: "PERSON", rule: "GENRE",      value: g.title}}                        : null,
-                            eras        .length     ? () => {const e    = pick(eras);       return {kind: "PERSON", rule: "ERA",        value: e.title, idxs: new Set(e.idxs)}} : null,
-                            studios     .length     ? () => {const s    = pick(studios);    return {kind: "PERSON", rule: "STUDIO",     value: s.title, idxs: new Set(s.idxs)}} : null,
-                            sources     .length     ? () => {const src  = pick(sources);    return {kind: "PERSON", rule: "SOURCE",     value: src.title}}                      : null,
-                            franchises  .length     ? () => {const f    = pick(franchises); return {kind: "PERSON", rule: "FRANCHISE",  value: f.title, idxs: new Set(f.idxs)}} : null
-                        ].filter(Boolean);
+                    if (buckets.length) {
+                        const eligibleIndices   = buckets.map((_, idx) => idx).filter(idx => buckets.length === 1 || idx !== lastBucketIdx);
+                        const chosenBucketIdx   = pick(eligibleIndices);
+                        lastBucketIdx           = chosenBucketIdx;
 
-                        const intersectionBuilders = [
-                            (genres     .length && eras         .length)    ? () => {const g    = pick(genres),     e   = pick(eras);       return {kind: "PERSON", rule: "INT_GENRE_ERA",          genre       : g.title,      era         : e.title,                  idxs    : new Set(e.idxs)}}                         : null,
-                            (genres     .length && studios      .length)    ? () => {const g    = pick(genres),     s   = pick(studios);    return {kind: "PERSON", rule: "INT_GENRE_STUDIO",       genre       : g.title,      studio      : s.title,                  idxs    : new Set(s.idxs)}}                         : null,
-                            (genres     .length && sources      .length)    ? () => {const g    = pick(genres),     src = pick(sources);    return {kind: "PERSON", rule: "INT_GENRE_SOURCE",       genre       : g.title,      source      : src.title}}                                                                   : null,
-                            (genres     .length && franchises   .length)    ? () => {const g    = pick(genres),     f   = pick(franchises); return {kind: "PERSON", rule: "INT_GENRE_FRANCHISE",    genre       : g.title,      franchise   : f.title,                  idxs    : new Set(f.idxs)}}                         : null,
-                            (eras       .length && studios      .length)    ? () => {const e    = pick(eras),       s   = pick(studios);    return {kind: "PERSON", rule: "INT_ERA_STUDIO",         era         : e.title,      studio      : s.title,                  idxsA   : new Set(e.idxs), idxsB: new Set(s.idxs)}} : null,
-                            (eras       .length && sources      .length)    ? () => {const e    = pick(eras),       src = pick(sources);    return {kind: "PERSON", rule: "INT_SOURCE_ERA",         source      : src.title,    era         : e.title,                  idxs    : new Set(e.idxs)}}                         : null,
-                            (eras       .length && franchises   .length)    ? () => {const e    = pick(eras),       f   = pick(franchises); return {kind: "PERSON", rule: "INT_ERA_FRANCHISE",      era         : e.title,      franchise   : f.title,                  idxsA   : new Set(e.idxs), idxsB: new Set(f.idxs)}} : null,
-                            (studios    .length && sources      .length)    ? () => {const s    = pick(studios),    src = pick(sources);    return {kind: "PERSON", rule: "INT_SOURCE_STUDIO",      source      : src.title,    studio      : s.title,                  idxs    : new Set(s.idxs)}}                         : null,
-                            (studios    .length && franchises   .length)    ? () => {const s    = pick(studios),    f   = pick(franchises); return {kind: "PERSON", rule: "INT_STUDIO_FRANCHISE",   studio      : s.title,      franchise   : f.title,                  idxsA   : new Set(s.idxs), idxsB: new Set(f.idxs)}} : null,
-                            (sources    .length && franchises   .length)    ? () => {const src  = pick(sources),    f   = pick(franchises); return {kind: "PERSON", rule: "INT_SOURCE_FRANCHISE",   source      : src.title,    franchise   : f.title,                  idxs    : new Set(f.idxs)}}                         : null,
-                            genres      .length                             ? () => {const g    = pick(genres),     l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_GENRE",          genre       : g.title,      lexRule     : "STARTS_WITH", lexVal: l}}                                                    : null,
-                            eras        .length                             ? () => {const e    = pick(eras),       l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_ERA",            era         : e.title,      lexRule     : "STARTS_WITH", lexVal: l, idxs    : new Set(e.idxs)}}                         : null,
-                            studios     .length                             ? () => {const s    = pick(studios),    l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_STUDIO",         studio      : s.title,      lexRule     : "STARTS_WITH", lexVal: l, idxs    : new Set(s.idxs)}}                         : null,
-                            sources     .length                             ? () => {const src  = pick(sources),    l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_SOURCE",         source      : src.title,    lexRule     : "STARTS_WITH", lexVal: l}}                                                    : null,
-                            franchises  .length                             ? () => {const f    = pick(franchises), l   = pick(letters);    return {kind: "PERSON", rule: "INT_LEX_FRANCHISE",      franchise   : f.title,      lexRule     : "STARTS_WITH", lexVal: l, idxs    : new Set(f.idxs)}}                         : null
-                        ].filter(Boolean);
-
-                        const lexicalBuilders   = buildLexicalBuilders(kind);
-                        const buckets           = [singleBuilders, intersectionBuilders, lexicalBuilders].filter(b => b.length);
-
-                        if (buckets.length) {
-                            const eligibleIndices   = buckets.map((_, idx) => idx).filter(idx => buckets.length === 1 || idx !== lastBucketIdx);
-                            const chosenBucketIdx   = pick(eligibleIndices);
-                            lastBucketIdx           = chosenBucketIdx;
-
-                            prompts.push(pickValidPrompt(buckets[chosenBucketIdx], usedSignatures, usedCriteria));
-                        }
-                    } else {
-                        const singleBuilders = [
-                            genres  .length ? () => {const g    = pick(genres);     return {kind: "WORK", rule: "GENRE",  value: g.title}}                          : null,
-                            eras    .length ? () => {const e    = pick(eras);       return {kind: "WORK", rule: "ERA",    value: e.title, idxs: new Set(e.idxs)}}   : null,
-                            studios .length ? () => {const s    = pick(studios);    return {kind: "WORK", rule: "STUDIO", value: s.title, idxs: new Set(s.idxs)}}   : null,
-                            sources .length ? () => {const src  = pick(sources);    return {kind: "WORK", rule: "SOURCE", value: src.title}}                        : null,
-                            tags    .length ? () => {const t    = pick(tags);       return {kind: "WORK", rule: "TAG",    value: t.title, idxs: new Set(t.idxs)}}   : null
-                        ].filter(Boolean);
-
-                        const intersectionBuilders = [
-                            (genres     .length && eras     .length)    ? () => {const g    = pick(genres),     e   = pick(eras);       return {kind: "WORK", rule: "INT_GENRE_ERA",        genre   : g.title,      era     : e.title,                  idxs    : new Set(e.idxs)}}                         : null,
-                            (genres     .length && studios  .length)    ? () => {const g    = pick(genres),     s   = pick(studios);    return {kind: "WORK", rule: "INT_GENRE_STUDIO",     genre   : g.title,      studio  : s.title,                  idxs    : new Set(s.idxs)}}                         : null,
-                            (genres     .length && sources  .length)    ? () => {const g    = pick(genres),     src = pick(sources);    return {kind: "WORK", rule: "INT_GENRE_SOURCE",     genre   : g.title,      source  : src.title}}                                                                   : null,
-                            (genres     .length && tags     .length)    ? () => {const g    = pick(genres),     t   = pick(tags);       return {kind: "WORK", rule: "INT_GENRE_TAG",        genre   : g.title,      tag     : t.title,                  idxs    : new Set(t.idxs)}}                         : null,
-                            (eras       .length && studios  .length)    ? () => {const e    = pick(eras),       s   = pick(studios);    return {kind: "WORK", rule: "INT_ERA_STUDIO",       era     : e.title,      studio  : s.title,                  idxsA   : new Set(e.idxs), idxsB: new Set(s.idxs)}} : null,
-                            (eras       .length && sources  .length)    ? () => {const e    = pick(eras),       src = pick(sources);    return {kind: "WORK", rule: "INT_SOURCE_ERA",       source  : src.title,    era     : e.title,                  idxs    : new Set(e.idxs)}}                         : null,
-                            (eras       .length && tags     .length)    ? () => {const e    = pick(eras),       t   = pick(tags);       return {kind: "WORK", rule: "INT_ERA_TAG",          era     : e.title,      tag     : t.title,                  idxsA   : new Set(e.idxs), idxsB: new Set(t.idxs)}} : null,
-                            (studios    .length && sources  .length)    ? () => {const s    = pick(studios),    src = pick(sources);    return {kind: "WORK", rule: "INT_SOURCE_STUDIO",    source  : src.title,    studio  : s.title,                  idxs    : new Set(s.idxs)}}                         : null,
-                            (studios    .length && tags     .length)    ? () => {const s    = pick(studios),    t   = pick(tags);       return {kind: "WORK", rule: "INT_STUDIO_TAG",       studio  : s.title,      tag     : t.title,                  idxsA   : new Set(s.idxs), idxsB: new Set(t.idxs)}} : null,
-                            (sources    .length && tags     .length)    ? () => {const src  = pick(sources),    t   = pick(tags);       return {kind: "WORK", rule: "INT_SOURCE_TAG",       source  : src.title,    tag     : t.title,                  idxs    : new Set(t.idxs)}}                         : null,
-                            genres      .length                         ? () => {const g    = pick(genres),     l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_GENRE",        genre   : g.title,      lexRule : "STARTS_WITH", lexVal: l}}                                                    : null,
-                            eras        .length                         ? () => {const e    = pick(eras),       l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_ERA",          era     : e.title,      lexRule : "STARTS_WITH", lexVal: l, idxs    : new Set(e.idxs)}}                         : null,
-                            studios     .length                         ? () => {const s    = pick(studios),    l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_STUDIO",       studio  : s.title,      lexRule : "STARTS_WITH", lexVal: l, idxs    : new Set(s.idxs)}}                         : null,
-                            sources     .length                         ? () => {const src  = pick(sources),    l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_SOURCE",       source  : src.title,    lexRule : "STARTS_WITH", lexVal: l}}                                                    : null,
-                            tags        .length                         ? () => {const t    = pick(tags),       l   = pick(letters);    return {kind: "WORK", rule: "INT_LEX_TAG",          tag     : t.title,      lexRule : "STARTS_WITH", lexVal: l, idxs    : new Set(t.idxs)}}                         : null
-                        ].filter(Boolean);
-
-                        const lexicalBuilders   = buildLexicalBuilders(kind);
-                        const buckets           = [singleBuilders, intersectionBuilders, lexicalBuilders].filter(b => b.length);
-
-                        if (buckets.length) {
-                            const eligibleIndices   = buckets.map((_, idx) => idx).filter(idx => buckets.length === 1 || idx !== lastBucketIdx);
-                            const chosenBucketIdx   = pick(eligibleIndices);
-                            lastBucketIdx           = chosenBucketIdx;
-
-                            prompts.push(pickValidPrompt(buckets[chosenBucketIdx], usedSignatures, usedCriteria));
-                        }
+                        prompts.push(pickValidPrompt(buckets[chosenBucketIdx], usedSignatures, usedCriteria));
                     }
                 }
 
