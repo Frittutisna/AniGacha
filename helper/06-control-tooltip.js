@@ -636,9 +636,14 @@ function switchHeaderPage(targetPage) {
         return;
     }
 
-    if (leavingTabi && typeof tabiState !== "undefined" && tabiState?.started && !tabiState?.completed) {
-        if (typeof tabiPromptAbort === "function") tabiPromptAbort(targetPage);
-        return;
+    if (leavingTabi) {
+        if (typeof tabiTrainingState !== "undefined" && tabiTrainingState?.started && !tabiTrainingState?.completed) {
+            tabiTrainingState.completed = true;
+            if (typeof tabiStopTimer === "function") tabiStopTimer();
+        } else if (typeof tabiState !== "undefined" && tabiState?.started && !tabiState?.completed) {
+            if (typeof tabiPromptAbort === "function") tabiPromptAbort(targetPage);
+            return;
+        }
     }
 
     mainPage.   classList.toggle("hidden", targetPage !== "HOME");

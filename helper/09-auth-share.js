@@ -213,8 +213,9 @@ sb.auth.onAuthStateChange((event, session) => {
         });
 
         if (typeof tabiState !== "undefined") {
-            tabiState       = null;
-            tabiWeeklyState = null;
+            tabiState           = null;
+            tabiTrainingState   = null;
+            tabiWeeklyState     = null;
         }
 
         if (databaseReady) {

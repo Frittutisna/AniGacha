@@ -91,9 +91,10 @@ const SCHEDULE = {
 
 const TIME_LIMIT                = 30;
 let tabiState                   = null;
+let tabiTrainingState           = null;
 let tabiWeeklyState             = null;
 let tabiAnimeCatalog            = [];
-let tabiPromptsCache            = {date: null, isAuth: null, prompts: []};
+let tabiPromptsCache            = {key: null, prompts: []};
 let tabiBusy                    = false;
 let tabiTimerRaf                = null;
 let tabiActiveQuestionKey       = null;
@@ -530,14 +531,14 @@ function tabiPickValidPrompt(rng, builders, usedSignatures, usedCriteria, maxSte
     return builders[0]();
 }
 
-function tabiGetDailyPrompts(jstDate) {
-    const isAuth = Boolean(currentUser);
-    if (tabiPromptsCache.date === jstDate && tabiPromptsCache.isAuth === isAuth && tabiPromptsCache.prompts.length > 0) return tabiPromptsCache.prompts;
-
-    const dow       = tabiGetJstDow(jstDate);
+function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
+    const isAuth    = Boolean(currentUser);
+    const dow       = forcedDow !== null ? forcedDow : tabiGetJstDow(jstDate);
     const cfg       = SCHEDULE[dow];
-    const seedKey   = isAuth ? `anigacha-tabi-${jstDate}` : `anigacha-tabi-guest-${jstDate}`;
+    const seedKey   = customSeedKey || (isAuth ? `anigacha-tabi-${jstDate}` : `anigacha-tabi-guest-${jstDate}`);
     const rng       = tabiMulberry32(tabiHashSeed(seedKey));
+
+    if (tabiPromptsCache.key === seedKey && tabiPromptsCache.prompts.length > 0) return tabiPromptsCache.prompts;
 
     const types = dow === 0 ? (() => {
         const arr = ["PERSON", "PERSON", "PERSON", "WORK", "WORK", "WORK"];
@@ -795,7 +796,7 @@ function tabiGetDailyPrompts(jstDate) {
         }
     }
 
-    tabiPromptsCache = {date: jstDate, isAuth, prompts};
+    tabiPromptsCache = {key: seedKey, prompts};
     return prompts;
 }
 
@@ -881,10 +882,25 @@ function tabiWarmUp() {
     return tabiWarmPromise;
 }
 
+function tabiActiveRun() {return tabiTrainingState || tabiState}
+
+function tabiGetRunContext() {
+    const run           = tabiActiveRun();
+    const isTraining    = Boolean(tabiTrainingState);
+    const jstDate       = run.date;
+    const dow           = isTraining ? 0                                            : tabiGetJstDow(jstDate);
+    const cfg           = SCHEDULE[dow];
+    const prompts       = isTraining ? tabiGetDailyPrompts(jstDate, run.seedKey, 0) : tabiGetDailyPrompts(jstDate);
+    const logPrefix     = isTraining ? run.seedKey                                  : jstDate;
+
+    return {run, isTraining, jstDate, dow, cfg, prompts, logPrefix};
+}
+
 function tabiOnPageOpen() {
     if (!databaseReady) return;
+    const expectedKey = tabiTrainingState ? tabiTrainingState.seedKey : `${Boolean(currentUser) ? "anigacha-tabi-" : "anigacha-tabi-guest-"}${tabiState?.date || activeDailyJstDate || getCurrentJstDate()}`;
 
-    if (tabiAnimeCatalog.length > 0 && tabiPromptsCache.date === (tabiState?.date || activeDailyJstDate || getCurrentJstDate()) && tabiPromptsCache.isAuth === Boolean(currentUser)) {
+    if (tabiAnimeCatalog.length > 0 && tabiPromptsCache.key === expectedKey) {
         tabiEnsureLocalState    ();
         tabiRender              ();
 
@@ -898,7 +914,7 @@ function tabiOnPageOpen() {
     });
 }
 
-function tabiRenderLogHTML(jstDate, cfg, prompts) {return (tabiState?.answers || []).map((a, i) => {
+function tabiRenderLogHTML(logPrefix, cfg, prompts, runState = tabiActiveRun()) {return (runState?.answers || []).map((a, i) => {
     const qIdx          = Number.isInteger(a.qIndex) ? a.qIndex : i;
     const promptObj     = prompts[qIdx];
     const promptText    = promptObj?.text || "";
@@ -920,7 +936,7 @@ function tabiRenderLogHTML(jstDate, cfg, prompts) {return (tabiState?.answers ||
 
     const stepLabel = a.stationsMoved;
     const animePart = charAnimeTitle ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
-    const logKey    = `${jstDate}:${qIdx}`;
+    const logKey    = `${logPrefix}:${qIdx}`;
     const isOpen    = tabiExpandedQuestionLogs.has(logKey);
     const tiersData = promptObj ? tabiGetAnswersByTier(promptObj, cfg.maxStep) : [];
 
@@ -928,7 +944,7 @@ function tabiRenderLogHTML(jstDate, cfg, prompts) {return (tabiState?.answers ||
         <div class="pt-1.5 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
             ${tiersData.map((items, tIdx) => {
                 const tierNum       = tIdx + 1;
-                const formattedList = tabiFormatTierAnswers(items, 5, `${jstDate}:${qIdx}:${tierNum}:${titleLang}`);
+                const formattedList = tabiFormatTierAnswers(items, 5, `${logPrefix}:${qIdx}:${tierNum}:${titleLang}`);
 
                 return `
                     <div class="leading-snug">
@@ -967,14 +983,12 @@ function tabiRender() {
     tabiBuildAnimeCatalog   ();
     tabiEnsureLocalState    ();
 
-    const jstDate           = tabiState.date;
-    const dow               = tabiGetJstDow(jstDate);
-    const cfg               = SCHEDULE[dow];
-    const prompts           = tabiGetDailyPrompts(jstDate);
-    const curStationName    = cfg.stations[tabiState.station] || "Tokyo";
+    const {run, isTraining, jstDate, dow, cfg, prompts, logPrefix} = tabiGetRunContext();
+
+    const curStationName    = cfg.stations[run.station] || "Tokyo";
     const dailyEarned       = tabiState.dailyEarned ?? (tabiState.dailyAwarded ? 120 : 0);
 
-    document.getElementById("tabi-daily-reward").innerHTML = `<span>★</span> <span>${dailyEarned}/120</span>`;
+    document.getElementById("tabi-daily-reward").innerHTML = isTraining ? `<span>Training</span>` : `<span>★</span> <span>${dailyEarned}/120</span>`;
 
     const daysDone      = Math.min(5, tabiWeeklyState.completedDates?.length || 0);
     const weeklyStar    = tabiWeeklyState.weeklyAwarded ? 120 : 0;
@@ -996,13 +1010,13 @@ function tabiRender() {
             const angle     = ((idx / cfg.stations.length) * 2 * Math.PI) - (Math.PI / 2);
             const leftPct   = 50 + radiusPct * Math.cos(angle);
             const topPct    = 50 + radiusPct * Math.sin(angle);
-            const isCurrent = idx === tabiState.station;
+            const isCurrent = idx === run.station;
             const dotClass  = isCurrent ? "bg-indigo-600 text-white scale-110 ring-2 ring-indigo-400/50 z-10" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400";
 
             return `<div title="${escapeHTML(stName)}" style="left: ${leftPct.toFixed(2)}%; top: ${topPct.toFixed(2)}%;" class="absolute -translate-x-1/2 -translate-y-1/2 ${nodeSize} rounded-full flex items-center justify-center font-bold cursor-help transition ${dotClass}">${idx}</div>`;
             }).join("") + `
             <div class="absolute inset-0 flex items-center justify-center pointer-events-none text-center">
-                <span class="text-6xl sm:text-7xl font-black text-slate-700 dark:text-slate-200 tabular-nums">${tabiState.laps || 0}/5</span>
+                <span class="text-6xl sm:text-7xl font-black text-slate-700 dark:text-slate-200 tabular-nums">${run.laps || 0}/5</span>
             </div>
         `;
     } else {
@@ -1011,8 +1025,8 @@ function tabiRender() {
 
         nodesEl.innerHTML = orderedIndices.map((idx) => {
             const stName    = cfg.stations[idx];
-            const isCurrent = idx ===   tabiState.station;
-            const isPassed  = idx <     tabiState.station;
+            const isCurrent = idx ===   run.station;
+            const isPassed  = idx <     run.station;
 
             const dotClass = isCurrent
                 ? "bg-indigo-600 text-white scale-110"
@@ -1026,30 +1040,46 @@ function tabiRender() {
     const idlePanel = document.getElementById("tabi-idle-panel");
     const playPanel = document.getElementById("tabi-play-panel");
     const startBtn  = document.getElementById("tabi-start-btn");
+    const trainBtn  = document.getElementById("tabi-train-btn");
     const summaryEl = document.getElementById("tabi-summary-banner");
     const historyEl = document.getElementById("tabi-history-list");
 
-    if (!tabiState.started || tabiState.completed) {
+    if (!run.started || run.completed) {
         tabiStopTimer();
 
         idlePanel.classList.remove  ("hidden");
         playPanel.classList.add     ("hidden");
 
-        historyEl.innerHTML = tabiRenderLogHTML(jstDate, cfg, prompts);
+        historyEl.innerHTML = tabiRenderLogHTML(logPrefix, cfg, prompts, run);
         const summaryRowEl  = document.getElementById("tabi-summary-row");
+        const startWrapEl   = document.getElementById("tabi-start-wrap");
+        const rulesPill     = document.getElementById("tabi-rules-pill");
 
-        if (tabiState.completed) {
-            document.getElementById("tabi-start-wrap").classList.add("hidden");
+        if (rulesPill) {
+            const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30 seconds per question\n5 perfect days in a week awards ★ 120";
 
+            rulesPill.setAttribute      ("data-tooltip", rulesText);
+            rulesPill.removeAttribute   ("title");
+        }
+
+        startWrapEl .classList.remove("hidden");
+        startBtn    .classList.toggle("hidden", tabiState.completed);
+
+        startBtn.disabled               = tabiBusy;
+        if (trainBtn) trainBtn.disabled = tabiBusy;
+
+        if (run.completed) {
             summaryRowEl?.  classList.remove("hidden");
             summaryEl.      classList.remove("hidden");
 
-            const maxWon = dailyEarned >= 120;
+            const trainGoalMet  = isTraining && run.laps >= 5 && run.station === 0;
+            const maxWon        = isTraining ? trainGoalMet : dailyEarned >= 120;
+            const partialWin    = !isTraining && dailyEarned > 0;
 
             summaryEl.className = `flex-1 min-w-0 rounded-lg border px-3 py-2 text-center text-sm font-bold ${
                 maxWon
                     ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                    : dailyEarned > 0
+                    : partialWin
                         ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
                         : "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300"
             }`;
@@ -1057,20 +1087,9 @@ function tabiRender() {
             const mapsUrl       = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${curStationName} Station, Japan`)}`;
             const stationLink   = `<a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="underline decoration-dotted underline-offset-2 hover:opacity-80"> ${escapeHTML(curStationName)} Station</a>`;
 
-            summaryEl.innerHTML = maxWon ? `Reached the end of your Tabi! (★ ${dailyEarned})` : `Tabi ended at ${stationLink} (★ ${dailyEarned})`;
+            if (isTraining) summaryEl.innerHTML = maxWon ? "Reached the end of your Tabi! (Training)" : `Virtual Tabi ended at ${stationLink}`;
+            else            summaryEl.innerHTML = maxWon ? `Reached the end of your Tabi! (★ ${dailyEarned})` : `Tabi ended at ${stationLink} (★ ${dailyEarned})`;
         } else {
-            document.getElementById("tabi-start-wrap").classList.remove("hidden");
-
-            startBtn.disabled   = tabiBusy;
-            const rulesPill     = document.getElementById("tabi-rules-pill");
-
-            if (rulesPill) {
-                const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30 seconds per question\n5 perfect days in a week awards ★ 120";
-
-                rulesPill.setAttribute      ("data-tooltip", rulesText);
-                rulesPill.removeAttribute   ("title");
-            }
-
             summaryRowEl?.  classList.add("hidden");
             summaryEl.      classList.add("hidden");
         }
@@ -1081,14 +1100,14 @@ function tabiRender() {
     idlePanel.classList.add     ("hidden");
     playPanel.classList.remove  ("hidden");
 
-    const prompt    = prompts[tabiState.qIndex];
+    const prompt    = prompts[run.qIndex];
     const typeLabel = prompt.kind === "PERSON" ? "Character" : "Anime";
 
-    document.getElementById("tabi-prompt-subtitle") .textContent    = `Q${tabiState.qIndex + 1}/${cfg.qCount} • ${typeLabel}`;
+    document.getElementById("tabi-prompt-subtitle") .textContent    = `Q${run.qIndex + 1}/${cfg.qCount} • ${typeLabel}`;
     document.getElementById("tabi-prompt-text")     .textContent    = prompt.text;
 
     const stepLogEl = document.getElementById("tabi-step-log");
-    const logHTML   = tabiRenderLogHTML(jstDate, cfg, prompts);
+    const logHTML   = tabiRenderLogHTML(logPrefix, cfg, prompts, run);
 
     stepLogEl.innerHTML = logHTML;
     stepLogEl.classList.toggle("hidden", logHTML.trim() === "");
@@ -1108,7 +1127,7 @@ function tabiRender() {
     tabiSuggestionIndex     = -1;
     tabiRenderedSugCount    = 0;
 
-    const qKey = `${jstDate}:${tabiState.qIndex}`;
+    const qKey = `${logPrefix}:${run.qIndex}`;
 
     if (!tabiBusy) {
         if (tabiActiveQuestionKey   !== qKey)       tabiQuestionReadyAt = performance.now();
@@ -1125,8 +1144,30 @@ function tabiHasGenre(genreCollection, targetGenre) {
     return false;
 }
 
+function tabiHandleTrainStart() {
+    if (tabiBusy) return;
+    tabiEnsureLocalState();
+
+    const today = activeDailyJstDate || getCurrentJstDate();
+
+    tabiTrainingState = {
+        date        : today,
+        seedKey     : `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`,
+        started     : true,
+        completed   : false,
+        station     : 0,
+        laps        : 0,
+        qIndex      : 0,
+        answers     : []
+    };
+
+    tabiRender();
+}
+
 async function tabiHandleStart() {
     if (tabiBusy) return;
+
+    tabiTrainingState = null;
     tabiEnsureLocalState();
 
     if (currentUser) {
@@ -1244,14 +1285,12 @@ function tabiFindExactMatch(rawInput, prompt) {
 }
 
 async function tabiSubmitAnswer(timedOut = false) {
-    if (tabiBusy || !tabiState?.started || tabiState?.completed) return;
+    const activeRun = tabiActiveRun();
+    if (tabiBusy || !activeRun?.started || activeRun?.completed) return;
 
-    const jstDate   = tabiState.date;
-    const dow       = tabiGetJstDow(jstDate);
-    const cfg       = SCHEDULE[dow];
-    const prompts   = tabiGetDailyPrompts(jstDate);
+    const {run, isTraining, jstDate, dow, cfg, prompts} = tabiGetRunContext();
 
-    const prompt = prompts[tabiState.qIndex];
+    const prompt = prompts[run.qIndex];
     if (!prompt) return;
 
     let selectedId = null;
@@ -1279,7 +1318,7 @@ async function tabiSubmitAnswer(timedOut = false) {
 
     tabiStopTimer();
 
-    if (currentUser) {
+    if (currentUser && !isTraining) {
         tabiBusy = true;
         document.getElementById("tabi-answer-input").disabled = true;
         let res = null;
@@ -1328,34 +1367,34 @@ async function tabiSubmitAnswer(timedOut = false) {
     }
 
     if (dow === 0) {
-        const totalSteps        =   tabiState.station + stationsMoved;
-        tabiState.laps          +=  Math.floor(totalSteps / 30);
-        tabiState.station       =   totalSteps % 30;
-    } else tabiState.station    =   Math.min(20, tabiState.station + stationsMoved);
+        const totalSteps    =   run.station + stationsMoved;
+        run.laps            +=  Math.floor(totalSteps / 30);
+        run.station         =   totalSteps % 30;
+    } else run.station      =   Math.min(20, run.station + stationsMoved);
 
-    tabiState.answers.push({
-        qIndex      : tabiState.qIndex,
+    run.answers.push({
+        qIndex      : run.qIndex,
         kind        : prompt.kind,
         uniqueKey   : (!timedOut && prompt.kind === "PERSON")   ? selectedId : null,
         animeId     : (!timedOut && prompt.kind === "WORK")     ? selectedId : null,
         stationsMoved, obscurityPct
     });
 
-    tabiState.qIndex += 1;
+    run.qIndex += 1;
 
-    if (tabiState.qIndex >= cfg.qCount || (dow !== 0 && tabiState.station === 20)) {
-        tabiState.completed = true;
+    if (run.qIndex >= cfg.qCount || (dow !== 0 && run.station === 20)) {
+        run.completed = true;
 
-        if (!tabiState.dailyAwarded) {
-            tabiState.dailyAwarded  = true;
-            let earnedStars         = 0;
+        if (!isTraining && !run.dailyAwarded) {
+            run.dailyAwarded    = true;
+            let earnedStars     = 0;
 
             if (dow === 0) {
-                const distFromTokyo = Math.min(tabiState.station, 30 - tabiState.station);
-                earnedStars         = (20 * Math.min(5, tabiState.laps)) + Math.max(0, 20 - (5 * distFromTokyo));
-            } else earnedStars      = 6 * tabiState.station;
+                const distFromTokyo = Math.min(run.station, 30 - run.station);
+                earnedStars         = (20 * Math.min(5, run.laps)) + Math.max(0, 20 - (5 * distFromTokyo));
+            } else earnedStars      = 6 * run.station;
 
-            tabiState.dailyEarned = earnedStars;
+            run.dailyEarned = earnedStars;
 
             if (earnedStars >= 120) {
                 if (!tabiWeeklyState.completedDates.includes(jstDate))  tabiWeeklyState.completedDates.push(jstDate);
@@ -1369,6 +1408,7 @@ async function tabiSubmitAnswer(timedOut = false) {
 }
 
 document.getElementById("tabi-start-btn")?.addEventListener("click", tabiHandleStart);
+document.getElementById("tabi-train-btn")?.addEventListener("click", tabiHandleTrainStart);
 
 function tabiHandleTierToggleClick(e) {
     const btn = e.target.closest(".tabi-log-toggle");
@@ -1382,11 +1422,9 @@ function tabiHandleTierToggleClick(e) {
 
     const historyEl = document.getElementById("tabi-history-list");
     const stepLogEl = document.getElementById("tabi-step-log");
-    const jstDate   = tabiState?.date || activeDailyJstDate || getCurrentJstDate();
-    const dow       = tabiGetJstDow(jstDate);
-    const cfg       = SCHEDULE[dow];
-    const prompts   = tabiGetDailyPrompts(jstDate);
-    const logHTML   = tabiRenderLogHTML(jstDate, cfg, prompts);
+
+    const {run, cfg, prompts, logPrefix}    = tabiGetRunContext();
+    const logHTML                           = tabiRenderLogHTML(logPrefix, cfg, prompts, run);
 
     if (historyEl && !historyEl.closest("#tabi-idle-panel")?.classList.contains("hidden"))  historyEl.innerHTML = logHTML;
     if (stepLogEl && !stepLogEl.classList.contains("hidden"))                               stepLogEl.innerHTML = logHTML;
@@ -1503,10 +1541,13 @@ document.getElementById("tabi-suggestions")?.addEventListener("scroll", (e) => {
 }, {passive: true});
 
 document.getElementById("tabi-answer-input")?.addEventListener("input", (e) => {
-    const wrap = document.getElementById("tabi-suggestions");
-    if (!wrap || !tabiState?.started || tabiState?.completed) return;
+    const wrap      = document.getElementById("tabi-suggestions");
+    const activeRun = tabiActiveRun();
 
-    const prompt = tabiGetDailyPrompts(tabiState.date)?.[tabiState.qIndex];
+    if (!wrap || !activeRun?.started || activeRun?.completed) return;
+
+    const {prompts} = tabiGetRunContext();
+    const prompt    = prompts?.[activeRun.qIndex];
 
     if (!prompt || tabiIsLexicalPrompt(prompt)) {
         tabiHideSuggestions();
@@ -1570,7 +1611,8 @@ document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) =>
             }
         }
 
-        const prompt    = tabiState?.started && !tabiState?.completed ? tabiGetDailyPrompts(tabiState.date)?.[tabiState.qIndex] : null;
+        const activeRun = tabiActiveRun();
+        const prompt    = activeRun?.started && !activeRun?.completed ? tabiGetRunContext().prompts?.[activeRun.qIndex] : null;
         const rawVal    = e.currentTarget.value.trim();
         const isEmpty   = rawVal === "";
 
@@ -1594,31 +1636,30 @@ document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) =>
 
 function tabiBuildShareText() {
     tabiEnsureLocalState();
+    const {run, isTraining, jstDate, dow, cfg} = tabiGetRunContext();
 
-    let totalStations   = Number(tabiState.station) || 0;
+    let totalStations   = Number(run.station) || 0;
     let target          = 20;
     let bracket         = `(${totalStations}/${target})`;
     const playerLine    = currentUser ? (displayName || discordName) : "Guest";
-    const jstDate       = tabiState.date;
-    const dow           = tabiGetJstDow(jstDate);
-    const moves         = (tabiState.answers || []).map(a => String(Number(a.stationsMoved) || 0)).join("-");
+    const moves         = (run.answers || []).map(a => String(Number(a.stationsMoved) || 0)).join("-");
     const siteUrl       = "https://frittutisna.github.io/AniGacha";
-    const cfg           = SCHEDULE[dow];
     const stationName   = cfg.stations[totalStations] || "Tokyo";
+    const modeHeader    = isTraining ? `AniGacha-Tabi (Training): ${jstDate}` : `AniGacha-Tabi: ${jstDate}`;
 
     if (dow === 0) {
-        const laps = Number(tabiState.laps) || 0;
+        const laps = Number(run.laps) || 0;
         totalStations += laps * 30;
 
         target  = 150;
         bracket = `(${laps}/5, ${totalStations}/${target})`
     }
 
-    return [`Account: ${playerLine}`, `AniGacha-Tabi: ${jstDate}`, `${stationName} ${bracket}: ${moves}`, siteUrl].join("\n");
+    return [`Account: ${playerLine}`, modeHeader, `${stationName} ${bracket}: ${moves}`, siteUrl].join("\n");
 }
 
 document.getElementById("tabi-share-btn")?.addEventListener("click", async () => {
-    if (!tabiState?.completed) return;
+    if (!tabiActiveRun()?.completed) return;
 
     const shareText     = tabiBuildShareText();
     const shareModalEl  = document.getElementById("share-modal");
@@ -1649,7 +1690,10 @@ async function tabiConfirmAbort() {
     closeTabiAbortModal ();
     tabiStopTimer       ();
 
-    if (currentUser) {
+    if (tabiTrainingState) {
+        tabiTrainingState.completed = true;
+        tabiRender();
+    } else if (currentUser) {
         tabiBusy = true;
 
         try {await sendGachaAction({action: "TABI_ABORT"})}
@@ -1670,5 +1714,5 @@ async function tabiConfirmAbort() {
 
 document.getElementById("tabi-abort-cancel")?.  addEventListener("click",           closeTabiAbortModal);
 document.getElementById("tabi-abort-confirm")?. addEventListener("click",           tabiConfirmAbort);
-tabiAbortModal?.                                addEventListener("click",           (e) => {if (e.target === tabiAbortModal)                    closeTabiAbortModal ()});
-window.                                         addEventListener("beforeunload",    (e) => {if (tabiState?.started && !tabiState?.completed)    e.preventDefault    ()});
+tabiAbortModal?.                                addEventListener("click",           (e) => {if (e.target === tabiAbortModal)                                        closeTabiAbortModal ()});
+window.                                         addEventListener("beforeunload",    (e) => {if (tabiState?.started && !tabiState?.completed && !tabiTrainingState)  e.preventDefault    ()});
