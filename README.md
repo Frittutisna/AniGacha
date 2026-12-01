@@ -8,7 +8,7 @@
 3. Showed prompts and character source anime in Tabi step log
 4. Changed Tabi prompt requirement from 25 total possible answers to 5/1 in-tier possible answers
 5. Showed possible answers in each tier in Tabi step log
-6. Expanded question variants
+6. Expanded questfion variants
 7. Added auto-complete for Tabi lexical questions
 8. Increased lenience for non-alphanumerics in Tabi
 9. Added Train Mode to Tabi
@@ -805,7 +805,7 @@ $$E(s) = M_{\text{total}} + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\fra
 
 ### Overview
 
-**Tabi** is a daily railway trivia mini-game inspired by **[Krillion](https://krillion.io/)** where players travel across Japanese train stations by naming valid anime characters or titles within a **30-second** timer per prompt. Daily prompts are deterministically seeded per JST date across single-/multi-attribute intersection and lexical rules with at least **5** (**1** on Sundays) valid database matches in each tier, and the route, question count, and target change depending on the weekday:
+**Tabi** is a daily railway trivia mini-game inspired by **[Krillion](https://krillion.io/)** where players travel across Japanese train stations by naming valid anime characters or titles within a **30-second** timer per prompt. Daily prompts are deterministically seeded per JST date across single-/multi-attribute intersection and lexical rules with at least **5** (**1** on Sundays/in Training Mode) valid database matches in each tier, and the route, question count, and target change depending on the weekday:
 
 <table>
     <thead>
