@@ -676,20 +676,34 @@ function tabiRender() {
     const historyEl = document.getElementById("tabi-history-list");
 
     const renderLogHTML = () => (tabiState.answers || []).map((a, i) => {
-        let entityTitle = "Passed";
+        const qIdx          = Number.isInteger(a.qIndex) ? a.qIndex : i;
+        const promptText    = prompts[qIdx]?.text || "";
+        let entityTitle     = "Passed";
+        let charAnimeTitle  = "";
 
-        if (a.uniqueKey) entityTitle = characterMap.get(a.uniqueKey)?.name || a.uniqueKey;
-        else if (a.animeId) {
-            const an = tabiAnimeMap.get(a.animeId);
+        if (a.uniqueKey) {
+            const char      = characterMap.get(a.uniqueKey);
+            entityTitle     = char?.name || a.uniqueKey;
+            const animeObj  = char?.animeId ? tabiAnimeMap.get(char.animeId) : null;
+
+            charAnimeTitle = animeObj
+                ? (titleLang === "EN" ? animeObj.english                                : animeObj.romaji)
+                : (titleLang === "EN" ? (char?.animeEnglish || char?.animeRomaji || "") : (char?.animeRomaji || char?.animeEnglish || ""));
+        } else if (a.animeId) {
+            const an    = tabiAnimeMap.get(a.animeId);
             entityTitle = an ? (titleLang === "EN" ? an.english : an.romaji) : a.animeId;
         }
 
-        const stepLabel = a.stationsMoved > 0 ? `+${a.stationsMoved}` : "0";
+        const stepLabel = a.stationsMoved > 0   ? `+${a.stationsMoved}`                                                                                             : "0";
+        const animePart = charAnimeTitle        ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
 
         return `
-            <div class="flex items-center justify-between px-3 py-2 mt-3 mb-3 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-sm font-bold">
-                <span class="truncate">Q${i + 1}: ${escapeHTML(entityTitle)}</span>
-                <span class="shrink-0 tabular-nums">${stepLabel}</span>
+            <div class="px-3 py-2 mt-3 mb-3 rounded-lg bg-slate-100 dark:bg-slate-800/80 space-y-0.5">
+                <div class="flex items-center justify-between gap-2 text-sm font-bold">
+                    <span class="truncate">Q${qIdx + 1}: ${escapeHTML(entityTitle)}${animePart}</span>
+                    <span class="shrink-0 tabular-nums">${stepLabel}</span>
+                </div>
+                ${promptText ? `<div class="text-xs text-slate-500 dark:text-slate-400 leading-snug">${escapeHTML(promptText)}</div>` : ""}
             </div>
         `;
     }).join("");
