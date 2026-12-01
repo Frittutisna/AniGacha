@@ -313,7 +313,7 @@ function tabiCheckPromptCandidate(p, id) {
         if (["ERA", "STUDIO", "FRANCHISE"]                                  .includes(p.rule))  return Boolean(p.keys?.has(id));
         if (["INT_GENRE_ERA", "INT_GENRE_STUDIO", "INT_GENRE_FRANCHISE"]    .includes(p.rule))  return tabiHasGenre(c.genres, p.genre)  && Boolean(p.keys?.has(id));
         if (p.rule === "INT_GENRE_SOURCE")                                                      return tabiHasGenre(c.genres, p.genre)  && c.source === p.source;
-        if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_FRANCHISE"] .includes(p.rule))  return c.source === p.source            && Boolean(p.keys?.has(id));
+        if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO"]                         .includes(p.rule))  return c.source === p.source            && Boolean(p.keys?.has(id));
         if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_STUDIO_FRANCHISE"] .includes(p.rule))  return Boolean(p.keysA?.has(id))        && Boolean(p.keysB?.has(id));
         if (p.rule === "INT_LEX_GENRE")                                                         return tabiHasGenre(c.genres, p.genre)  && tabiCheckLexicalRule([c.name], p.lexParts);
         if (p.rule === "INT_LEX_SOURCE")                                                        return c.source === p.source            && tabiCheckLexicalRule([c.name], p.lexParts);
@@ -696,29 +696,28 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
     ];
 
     const CATEGORY_META = {
-        GENRE       : {pool: genres,        prop: "genre",      hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from ${tabiWithArticle(v)} anime`                 : `Name ${tabiWithArticle(v)} anime`},
-        ERA         : {pool: eras,          prop: "era",        hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from an anime in ${tabiFormatEra(v)}`             : `Name an anime from ${tabiFormatEra(v)}`},
-        STUDIO      : {pool: studios,       prop: "studio",     hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from an anime made by ${v}`                       : `Name an anime made by ${v}`},
-        SOURCE      : {pool: sources,       prop: "source",     hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from an anime adapted from ${tabiWithArticle(v)}` : `Name an anime adapted from ${tabiWithArticle(v)}`},
+        GENRE       : {pool: genres,        prop: "genre",      hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from ${tabiWithArticle(v)} anime`         : `Name ${tabiWithArticle(v)} anime`},
+        ERA         : {pool: eras,          prop: "era",        hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from an anime in ${tabiFormatEra(v)}`     : `Name an anime from ${tabiFormatEra(v)}`},
+        STUDIO      : {pool: studios,       prop: "studio",     hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from an anime made by ${v}`               : `Name an anime made by ${v}`},
+        SOURCE      : {pool: sources,       prop: "source",     hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from ${tabiWithArticle(v)} adaptation`    : `Name ${tabiWithArticle(v)} adaptation`},
         FRANCHISE   : {pool: franchises,    prop: "franchise",  hasKeys: true,  text: (_, v) =>                     `Name a character from the ${v} franchise`},
-        TAG         : {pool: tags,          prop: "tag",        hasKeys: true,  text: (_, v) =>                     `Name an anime with the ${v} tag`}
+        TAG         : {pool: tags,          prop: "tag",        hasKeys: true,  text: (_, v) =>                     `Name an anime with a ${v} tag`}
     };
 
     const INTERSECTION_SPECS = {
-        GENRE_ERA           : (k, g,    e)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime in ${tabiFormatEra(e)}`                      : `Name ${tabiWithArticle(g)} anime from ${tabiFormatEra(e)}`,
-        GENRE_STUDIO        : (k, g,    s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime made by ${s}`                                : `Name ${tabiWithArticle(g)} anime made by ${s}`,
-        GENRE_SOURCE        : (k, g,    src)    => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`        : `Name ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`,
+        GENRE_ERA           : (k, g,    e)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime in ${tabiFormatEra(e)}`                  : `Name ${tabiWithArticle(g)} anime from ${tabiFormatEra(e)}`,
+        GENRE_STUDIO        : (k, g,    s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime made by ${s}`                            : `Name ${tabiWithArticle(g)} anime made by ${s}`,
+        GENRE_SOURCE        : (k, g,    src)    => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`    : `Name ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`,
         GENRE_FRANCHISE     : (_, g,    f)      =>                  `Name a character from ${tabiWithArticle(g)} anime in the ${f} franchise`,
-        GENRE_TAG           : (_, g,    t)      =>                  `Name ${tabiWithArticle(g)} anime with the ${t} tag`,
-        ERA_STUDIO          : (k, e,    s)      => k === "PERSON" ? `Name a character from an anime made by ${s} in ${tabiFormatEra(e)}`                            : `Name an anime made by ${s} from ${tabiFormatEra(e)}`,
-        SOURCE_ERA          : (k, src,  e)      => k === "PERSON" ? `Name a character from an anime adapted from ${tabiWithArticle(src)} in ${tabiFormatEra(e)}`    : `Name an anime adapted from ${tabiWithArticle(src)} from ${tabiFormatEra(e)}`,
+        GENRE_TAG           : (_, g,    t)      =>                  `Name ${tabiWithArticle(g)} anime with a ${t} tag`,
+        ERA_STUDIO          : (k, e,    s)      => k === "PERSON" ? `Name a character from an anime made by ${s} in ${tabiFormatEra(e)}`                        : `Name an anime made by ${s} from ${tabiFormatEra(e)}`,
+        SOURCE_ERA          : (k, src,  e)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(src)} adaptation in ${tabiFormatEra(e)}`           : `Name ${tabiWithArticle(src)} adaptation from ${tabiFormatEra(e)}`,
         ERA_FRANCHISE       : (_, e,    f)      =>                  `Name a character from the ${f} franchise in ${tabiFormatEra(e)}`,
-        ERA_TAG             : (_, e,    t)      =>                  `Name an anime with the ${t} tag from ${tabiFormatEra(e)}`,
-        SOURCE_STUDIO       : (k, src,  s)      => k === "PERSON" ? `Name a character from an anime made by ${s} adapted from ${tabiWithArticle(src)}`              : `Name an anime made by ${s} adapted from ${tabiWithArticle(src)}`,
+        ERA_TAG             : (_, e,    t)      =>                  `Name an anime with a ${t} tag from ${tabiFormatEra(e)}`,
+        SOURCE_STUDIO       : (k, src,  s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(src)} adaptation made by ${s}`                     : `Name ${tabiWithArticle(src)} adaptation made by ${s}`,
         STUDIO_FRANCHISE    : (_, s,    f)      =>                  `Name a character from the ${f} franchise made by ${s}`,
-        STUDIO_TAG          : (_, s,    t)      =>                  `Name an anime made by ${s} with the ${t} tag`,
-        SOURCE_FRANCHISE    : (_, src,  f)      =>                  `Name a character from the ${f} franchise adapted from ${tabiWithArticle(src)}`,
-        SOURCE_TAG          : (_, src,  t)      =>                  `Name an anime adapted from ${tabiWithArticle(src)} with the ${t} tag`
+        STUDIO_TAG          : (_, s,    t)      =>                  `Name an anime made by ${s} with a ${t} tag`,
+        SOURCE_TAG          : (_, src,  t)      =>                  `Name ${tabiWithArticle(src)} adaptation with a ${t} tag`
     };
 
     const buildKindBuilders = (kind) => {
@@ -1062,8 +1061,8 @@ function tabiRender() {
             </div>
         `;
     } else {
-        const orderedIndices    = isDesktop ? cfg.stations.map((_, i) => i) : [0, 1, 2, 3, 4, 5, 6, 13, 12, 11, 10, 9, 8, 7, 14, 15, 16, 17, 18, 19, 20];
-        nodesEl.className       = "grid grid-cols-7 sm:flex sm:flex-nowrap sm:justify-between gap-2 sm:gap-1.5 justify-items-center py-1";
+        const orderedIndices    = [0, 1, 2, 3, 4, 5, 6, 13, 12, 11, 10, 9, 8, 7, 14, 15, 16, 17, 18, 19, 20];
+        nodesEl.className       = "grid grid-cols-7 gap-2 justify-items-center py-1";
 
         nodesEl.innerHTML = orderedIndices.map((idx) => {
             const stName    = cfg.stations[idx];
