@@ -569,30 +569,31 @@ function tabiGetDailyPrompts(jstDate) {
             default                 : return {type};
     }};
 
-    const formatLexClause = (part, noun) => {
+    const formatLexClause = (part, noun, possessive) => {
         switch (part.type) {
             case "ONE_WORD"         : return `has a one-word ${noun}`;
             case "TWO_WORDS"        : return `has a two-word ${noun}`;
             case "THREE_WORDS"      : return `has a three-word ${noun}`;
             case "FOUR_WORDS"       : return `has a four-word ${noun}`;
-            case "FIVE_PLUS_WORDS"  : return `has 5+ words`;
-            case "ALLITERATION"     : return `has first and last ${noun} words starting with the same letter`;
-            case "DOUBLE_LETTER"    : return `has doubled letters`;
+            case "FIVE_PLUS_WORDS"  : return `has 5+ words in ${possessive} ${noun}`;
+            case "ALLITERATION"     : return `has the first and last words in ${possessive} ${noun} starting with the same letter`;
+            case "DOUBLE_LETTER"    : return `has doubled letters in ${possessive} ${noun}`;
             case "STARTS_WITH"      : return `starts with the letter ${part.val}`;
             case "ENDS_WITH"        : return `ends with the letter ${part.val}`;
             case "STARTS_ENDS"      : return `starts with ${part.val} and ends with ${part.val2}`;
             case "HAS_LETTER"       : return `contains the letter ${part.val}`;
             case "HAS_LETTERS"      : return `contains both letters ${part.val} and ${part.val2}`;
             case "HAS_SUBSTRING"    : return `contains "${part.val}"`;
-            case "HAS_NUMBER"       : return `has a number`;
-            case "HAS_PUNCTUATION"  : return `has a punctuation or symbol`;
+            case "HAS_NUMBER"       : return `has a number in ${possessive} ${noun}`;
+            case "HAS_PUNCTUATION"  : return `has a punctuation or symbol in ${possessive} ${noun}`;
             default                 : return "";
         }
     };
 
     const formatLexStandaloneText = (kind, lexParts) => {
-        const subject   = kind === "PERSON" ? "a character" : "an anime";
-        const noun      = kind === "PERSON" ? "name"        : "title";
+        const subject       = kind === "PERSON" ? "a character" : "an anime";
+        const noun          = kind === "PERSON" ? "name"        : "title";
+        const possessive    = kind === "PERSON" ? "their"       : "its";
 
         if (lexParts.length === 1) {
             const p = lexParts[0];
@@ -610,12 +611,12 @@ function tabiGetDailyPrompts(jstDate) {
             if (p.type === "HAS_LETTER")        return `Name ${subject} whose ${noun} contains the letter ${p.val}`;
             if (p.type === "HAS_LETTERS")       return `Name ${subject} whose ${noun} contains both letters ${p.val} and ${p.val2}`;
             if (p.type === "HAS_SUBSTRING")     return `Name ${subject} whose ${noun} contains "${p.val}"`;
-            if (p.type === "HAS_NUMBER")        return `Name ${subject} with a number`;
-            if (p.type === "HAS_PUNCTUATION")   return `Name ${subject} with a punctuation or symbol`;
+            if (p.type === "HAS_NUMBER")        return `Name ${subject} with a number in ${possessive} ${noun}`;
+            if (p.type === "HAS_PUNCTUATION")   return `Name ${subject} with a punctuation or symbol in ${possessive} ${noun}`;
         }
 
-        const c1 = formatLexClause(lexParts[0], noun);
-        const c2 = formatLexClause(lexParts[1], noun);
+        const c1 = formatLexClause(lexParts[0], noun, possessive);
+        const c2 = formatLexClause(lexParts[1], noun, possessive);
 
         return `Name ${subject} that ${c1} and ${c2}`;
     };
