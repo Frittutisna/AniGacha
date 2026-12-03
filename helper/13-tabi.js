@@ -1037,29 +1037,23 @@ function tabiRender() {
     document.getElementById("tabi-weekly-label")    .textContent    = `Weekly Stars: ${daysDone}/5`;
     document.getElementById("tabi-weekly-reward")   .innerHTML      = `<span>★</span> <span>${weeklyStar}/120</span>`;
 
-    const routeEndpoints = dow === 0 ? "Tokyo ↻ Tokyo" : `${cfg.stations[0]} ➜ ${cfg.stations[20]}`;
-    document.getElementById("tabi-track-endpoints").textContent = `${cfg.route}: ${routeEndpoints}, currently in ${curStationName}`;
+    const routeEndpoints    = dow === 0 ? "Tokyo ↻ Tokyo"               : `${cfg.stations[0]} ➜ ${cfg.stations[20]}`;
+    const lapStr            = dow === 0 ? `Lap ${run.laps || 0}/5, `    : "";
 
-    const nodesEl   = document.getElementById("tabi-track-nodes");
-    const isDesktop = window.matchMedia("(min-width: 640px)").matches;
+    document.getElementById("tabi-track-endpoints").textContent = `${cfg.route}: ${routeEndpoints}, ${lapStr}currently in ${curStationName}`;
+    const nodesEl = document.getElementById("tabi-track-nodes");
 
     if (dow === 0) {
-        const radiusPct     = 44;
-        const nodeSize      = isDesktop ? "w-7 h-7 text-xs" : "w-5 h-5 text-[10px]";
-        nodesEl.className   = "relative mx-auto my-2 w-full max-w-[300px] sm:max-w-none sm:w-[400px] aspect-square";
-        nodesEl.innerHTML   = cfg.stations.map((stName, idx) => {
-            const angle     = ((idx / cfg.stations.length) * 2 * Math.PI) - (Math.PI / 2);
-            const leftPct   = 50 + radiusPct * Math.cos(angle);
-            const topPct    = 50 + radiusPct * Math.sin(angle);
+        const orderedIndices    = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+        nodesEl.className       = `grid grid-cols-10 gap-2 justify-items-center py-1`;
+
+        nodesEl.innerHTML = orderedIndices.map((idx) => {
+            const stName    = cfg.stations[idx];
             const isCurrent = idx === run.station;
             const dotClass  = isCurrent ? "bg-indigo-600 text-white scale-110 ring-2 ring-indigo-400/50 z-10" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400";
 
-            return `<div title="${escapeHTML(stName)}" style="left: ${leftPct.toFixed(2)}%; top: ${topPct.toFixed(2)}%;" class="absolute -translate-x-1/2 -translate-y-1/2 ${nodeSize} rounded-full flex items-center justify-center font-bold cursor-help transition ${dotClass}">${idx}</div>`;
-            }).join("") + `
-            <div class="absolute inset-0 flex items-center justify-center pointer-events-none text-center">
-                <span class="text-6xl sm:text-7xl font-black text-slate-700 dark:text-slate-200 tabular-nums">${run.laps || 0}/5</span>
-            </div>
-        `;
+            return `<div title="${escapeHTML(stName)}" class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold cursor-help transition ${dotClass}">${idx}</div>`;
+        }).join("");
     } else {
         const orderedIndices    = [0, 1, 2, 3, 4, 5, 6, 13, 12, 11, 10, 9, 8, 7, 14, 15, 16, 17, 18, 19, 20];
         nodesEl.className       = "grid grid-cols-7 gap-2 justify-items-center py-1";
@@ -1068,12 +1062,8 @@ function tabiRender() {
             const stName    = cfg.stations[idx];
             const isCurrent = idx ===   run.station;
             const isPassed  = idx <     run.station;
+            const dotClass  = isCurrent ? "bg-indigo-600 text-white scale-110" : isPassed ? "bg-emerald-500/80 text-white" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400";
 
-            const dotClass = isCurrent
-                ? "bg-indigo-600 text-white scale-110"
-                : isPassed
-                    ? "bg-emerald-500/80 text-white"
-                    : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400";
             return `<div title="${escapeHTML(stName)}" class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold cursor-help transition ${dotClass}">${idx}</div>`;
         }).join("");
     }
@@ -1156,7 +1146,7 @@ function tabiRender() {
     const inputEl = document.getElementById("tabi-answer-input");
     const sugWrap = document.getElementById("tabi-suggestions");
 
-    inputEl.placeholder = "";
+    inputEl.placeholder = tabiIsLexicalPrompt(prompt) ? "Auto-Complete Available" : "Dropdown Available";
     inputEl.disabled    = tabiBusy;
 
     if (sugWrap) {
