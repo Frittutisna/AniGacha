@@ -701,7 +701,7 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
         STUDIO      : {pool: studios,       prop: "studio",     hasKeys: true,  text: (k, v) => k === "PERSON" ?    `Name a character from ${tabiWithArticle(v)} anime`         : `Name ${tabiWithArticle(v)} anime`},
         SOURCE      : {pool: sources,       prop: "source",     hasKeys: false, text: (k, v) => k === "PERSON" ?    `Name a character from ${tabiWithArticle(v)} adaptation`    : `Name ${tabiWithArticle(v)} adaptation`},
         FRANCHISE   : {pool: franchises,    prop: "franchise",  hasKeys: true,  text: (_, v) =>                     `Name a character from the ${v} franchise`},
-        TAG         : {pool: tags,          prop: "tag",        hasKeys: true,  text: (_, v) =>                     `Name an anime with a ${v} tag`}
+        TAG         : {pool: tags,          prop: "tag",        hasKeys: true,  text: (_, v) =>                     `Name an anime with ${tabiWithArticle(v)} tag`}
     };
 
     const INTERSECTION_SPECS = {
@@ -709,15 +709,15 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
         GENRE_STUDIO        : (k, g,    s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime made by ${s}`                            : `Name ${tabiWithArticle(g)} anime made by ${s}`,
         GENRE_SOURCE        : (k, g,    src)    => k === "PERSON" ? `Name a character from ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`    : `Name ${tabiWithArticle(g)} anime adapted from ${tabiWithArticle(src)}`,
         GENRE_FRANCHISE     : (_, g,    f)      =>                  `Name a character from ${tabiWithArticle(g)} anime in the ${f} franchise`,
-        GENRE_TAG           : (_, g,    t)      =>                  `Name ${tabiWithArticle(g)} anime with a ${t} tag`,
+        GENRE_TAG           : (_, g,    t)      =>                  `Name ${tabiWithArticle(g)} anime with ${tabiWithArticle(t)} tag`,
         ERA_STUDIO          : (k, e,    s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(s)} anime in ${tabiFormatEra(e)}`                  : `Name ${tabiWithArticle(s)} anime from ${tabiFormatEra(e)}`,
         SOURCE_ERA          : (k, src,  e)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(src)} adaptation in ${tabiFormatEra(e)}`           : `Name ${tabiWithArticle(src)} adaptation from ${tabiFormatEra(e)}`,
         ERA_FRANCHISE       : (_, e,    f)      =>                  `Name a character from the ${f} franchise in ${tabiFormatEra(e)}`,
-        ERA_TAG             : (_, e,    t)      =>                  `Name an anime with a ${t} tag from ${tabiFormatEra(e)}`,
+        ERA_TAG             : (_, e,    t)      =>                  `Name an anime with ${tabiWithArticle(t)} tag from ${tabiFormatEra(e)}`,
         SOURCE_STUDIO       : (k, src,  s)      => k === "PERSON" ? `Name a character from ${tabiWithArticle(src)} adaptation made by ${s}`                     : `Name ${tabiWithArticle(src)} adaptation made by ${s}`,
         STUDIO_FRANCHISE    : (_, s,    f)      =>                  `Name a character from the ${f} franchise made by ${s}`,
-        STUDIO_TAG          : (_, s,    t)      =>                  `Name ${tabiWithArticle(s)} anime with a ${t} tag`,
-        SOURCE_TAG          : (_, src,  t)      =>                  `Name ${tabiWithArticle(src)} adaptation with a ${t} tag`
+        STUDIO_TAG          : (_, s,    t)      =>                  `Name ${tabiWithArticle(s)} anime with ${tabiWithArticle(t)} tag`,
+        SOURCE_TAG          : (_, src,  t)      =>                  `Name ${tabiWithArticle(src)} adaptation with ${tabiWithArticle(t)} tag`
     };
 
     const buildKindBuilders = (kind) => {
