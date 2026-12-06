@@ -262,7 +262,7 @@ async function sendGachaAction(payload) {
         return handleGuestGachaAction(payload);
     }
 
-    const isBackgroundSync = payload.action === "QUIZ_MISSION_PROGRESS";
+    const isBackgroundSync = payload.action === "QUIZ_MISSION_PROGRESS" || payload.action === "TABI_ANSWER";
 
     if (!isBackgroundSync) {
         if (actionInFlight) return null;
@@ -305,10 +305,20 @@ async function sendGachaAction(payload) {
             return null;
         }
 
-        if (data.dailyBanners) lastDailyBannersPayload = data.dailyBanners;
+        if (data.dailyBanners) {
+            lastDailyBannersPayload = data.dailyBanners;
+            if (data.dailyBanners.jstDate) activeDailyJstDate = data.dailyBanners.jstDate;
+        }
 
-        if      (data.save)         applySaveState      (data.save);
-        else if (data.dailyBanners) applyDailyBanners   (data.dailyBanners);
+        if (data.save) applySaveState(data.save);
+        else if (data.tabiDaily || data.tabiWeekly) {
+            if (typeof data.stars === "number") {
+                stars = data.stars;
+                updateStarsUI();
+            }
+
+            if (typeof tabiApplyState === "function" && payload.action !== "TABI_ANSWER") tabiApplyState(data, false);
+        } else if (data.dailyBanners) applyDailyBanners(data.dailyBanners);
 
         return data;
     } finally {if (!isBackgroundSync) {

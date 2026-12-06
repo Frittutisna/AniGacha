@@ -47,8 +47,9 @@ const THEMED_KEYS       = ["ERA", "FRANCHISE", "GENRE", "SOURCE", "STUDIO", "TAG
 const rarityInfoMap     = new Map(RARITIES.map(r => [r.tier, r]));
 const SERVER_DATA_URL   = "https://frittutisna.github.io/AniGacha/supabase/functions/AniGacha-Japan/server-data.json";
 
-let cachedData      = null;
-let dataLoadPromise = null;
+let cachedData          = null;
+let dataLoadPromise     = null;
+let cachedTabiPrompts   = {date: null, prompts: null};
 
 function getGameData() {
     if (cachedData)         return cachedData;
@@ -1691,8 +1692,15 @@ serve(async (req) => {
 
             const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
             if (conflictResponse) return conflictResponse;
-            return new Response(JSON.stringify({save, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
-        } else if (action === "TABI_START" || action === "TABI_ANSWER") {
+            return new Response(JSON.stringify({tabiDaily: save.tabiDaily, tabiWeekly: save.tabiWeekly, stars: save.stars, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+        } else if (action === "TABI_START") {
+            if (save.tabiDaily.completed) throw new Error("Today's Tabi has ended");
+            save.tabiDaily.started = true;
+
+            const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
+            if (conflictResponse) return conflictResponse;
+            return new Response(JSON.stringify({tabiDaily: save.tabiDaily, tabiWeekly: save.tabiWeekly, stars: save.stars, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+        } else if (action === "TABI_ANSWER") {
             const [y, m, d] = dailyBanners.jstDate.split("-").map(Number);
             const dow       = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 
@@ -1995,6 +2003,7 @@ serve(async (req) => {
                 };
 
                 const REVERSE_PAIRS = new Set(["ERA_SOURCE", "STUDIO_SOURCE", "FRANCHISE_SOURCE", "TAG_SOURCE"]);
+                const getIdxSet     = (item) => item._idxSet || (item._idxSet = new Set(item.idxs));
 
                 const buildKindBuilders = (kind) => {
                     const catKeys = kind === "PERSON" ? ["GENRE", "ERA", "STUDIO", "SOURCE", "FRANCHISE"] : ["GENRE", "ERA", "STUDIO", "SOURCE", "TAG"];
@@ -2006,7 +2015,7 @@ serve(async (req) => {
                             const item  = pick(meta.pool);
                             const obj   = {kind, rule: cat, value: item.title};
 
-                            if (meta.hasIdxs) obj.idxs = new Set(item.idxs);
+                            if (meta.hasIdxs) obj.idxs = getIdxSet(item);
                             return obj;
                         });
 
@@ -2036,9 +2045,9 @@ serve(async (req) => {
                                     [secondMeta .prop]  : item2.title
                                 };
 
-                                if      (firstMeta  .hasIdxs && secondMeta.hasIdxs) {obj.idxsA  = new Set(item1.idxs); obj.idxsB = new Set(item2.idxs)}
-                                else if (firstMeta  .hasIdxs)                       obj.idxs    = new Set(item1.idxs);
-                                else if (secondMeta .hasIdxs)                       obj.idxs    = new Set(item2.idxs);
+                                if      (firstMeta  .hasIdxs && secondMeta.hasIdxs) {obj.idxsA  = getIdxSet(item1); obj.idxsB = getIdxSet(item2)}
+                                else if (firstMeta  .hasIdxs)                       obj.idxs    = getIdxSet(item1);
+                                else if (secondMeta .hasIdxs)                       obj.idxs    = getIdxSet(item2);
 
                                 return obj;
                             });
@@ -2060,7 +2069,7 @@ serve(async (req) => {
                                     lexParts    : [buildLexPart(lexType)]
                                 };
 
-                                if (meta.hasIdxs) obj.idxs = new Set(item.idxs);
+                                if (meta.hasIdxs) obj.idxs = getIdxSet(item);
                                 return obj;
                             });
                         }
@@ -2088,89 +2097,91 @@ serve(async (req) => {
                 return prompts;
             };
 
-            const prompts = buildDailyPrompts();
+            let prompts;
 
-            if (action === "TABI_START") {
-                if (save.tabiDaily.completed) throw new Error("Today's Tabi has ended");
-                save.tabiDaily.started = true;
-            } else {
-                const td = save.tabiDaily;
-                if (!td.started)                    throw new Error("Start today's Tabi first");
-                if (td.completed)                   throw new Error("Today's Tabi has ended");
-                if (td.qIndex >= prompts.length)    throw new Error("No questions remaining");
+            if (cachedTabiPrompts.date === dailyBanners.jstDate && cachedTabiPrompts.prompts) prompts = cachedTabiPrompts.prompts;
+            else {
+                prompts = buildDailyPrompts();
+                cachedTabiPrompts = {date: dailyBanners.jstDate, prompts};
+            }
 
-                const prompt        = prompts[td.qIndex];
-                const passed        = body.passed === true;
-                const uniqueKey     = typeof body.uniqueKey === "string" ? body.uniqueKey   .trim() : "";
-                const animeId       = typeof body.animeId   === "string" ? body.animeId     .trim() : "";
-                let stationsMoved   = 0;
-                let obscurityPct    = 0;
+            const td = save.tabiDaily;
 
-                if (!passed) {
-                    if (prompt.kind === "PERSON") {
-                        const char = gameData.charMap.get(uniqueKey);
-                        if (!char) throw new Error("Character not found");
+            if (!td.started)                    throw new Error("Start today's Tabi first");
+            if (td.completed)                   throw new Error("Today's Tabi has ended");
+            if (td.qIndex >= prompts.length)    throw new Error("No questions remaining");
 
-                        const charIdx = char.charIdx;
-                        if (!checkPromptRule(prompt, char, charIdx)) throw new Error("Wrong character");
+            const prompt        = prompts[td.qIndex];
+            const passed        = body.passed === true;
+            const uniqueKey     = typeof body.uniqueKey === "string" ? body.uniqueKey   .trim() : "";
+            const animeId       = typeof body.animeId   === "string" ? body.animeId     .trim() : "";
+            let stationsMoved   = 0;
+            let obscurityPct    = 0;
 
-                        const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
-                        const curvedRatio   = Math.pow      (rankRatio, 0.75);
-                        obscurityPct        = Math.round    (rankRatio * 100);
-                        stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
-                    } else {
-                        const keysForAnime = gameData.animeToCharKeys.get(animeId);
-                        if (!keysForAnime || keysForAnime.length === 0) throw new Error("Anime not found");
+            if (!passed) {
+                if (prompt.kind === "PERSON") {
+                    const char = gameData.charMap.get(uniqueKey);
+                    if (!char) throw new Error("Character not found");
 
-                        const repChar = gameData.charMap.get(keysForAnime[0]);
-                        if (!repChar || !checkPromptRule(prompt, repChar, repChar.charIdx)) throw new Error("Wrong anime");
+                    const charIdx = char.charIdx;
+                    if (!checkPromptRule(prompt, char, charIdx)) throw new Error("Wrong character");
 
-                        const animeIdx      = gameData.animeRankMap.get(animeId) ?? Math.max(0, gameData.animeRankMap.size - 1);
-                        const rankRatio     = animeIdx / Math.max(1, gameData.animeRankMap.size - 1);
-                        const curvedRatio   = Math.pow      (rankRatio, 0.75);
-                        obscurityPct        = Math.round    (rankRatio * 100);
-                        stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
-                    }
+                    const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
+                    const curvedRatio   = Math.pow      (rankRatio, 0.75);
+                    obscurityPct        = Math.round    (rankRatio * 100);
+                    stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
+                } else {
+                    const keysForAnime = gameData.animeToCharKeys.get(animeId);
+                    if (!keysForAnime || keysForAnime.length === 0) throw new Error("Anime not found");
+
+                    const repChar = gameData.charMap.get(keysForAnime[0]);
+                    if (!repChar || !checkPromptRule(prompt, repChar, repChar.charIdx)) throw new Error("Wrong anime");
+
+                    const animeIdx      = gameData.animeRankMap.get(animeId) ?? Math.max(0, gameData.animeRankMap.size - 1);
+                    const rankRatio     = animeIdx / Math.max(1, gameData.animeRankMap.size - 1);
+                    const curvedRatio   = Math.pow      (rankRatio, 0.75);
+                    obscurityPct        = Math.round    (rankRatio * 100);
+                    stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
                 }
+            }
 
-                if (dow === 0) {
-                    const totalSteps    =   td.station + stationsMoved;
-                    td.laps             +=  Math.floor(totalSteps / 30);
-                    td.station          =   totalSteps % 30;
-                } else td.station       =   Math.min(20, td.station + stationsMoved);
+            if (dow === 0) {
+                const totalSteps    =   td.station + stationsMoved;
+                td.laps             +=  Math.floor(totalSteps / 30);
+                td.station          =   totalSteps % 30;
+            } else td.station       =   Math.min(20, td.station + stationsMoved);
 
-                td.answers.push({
-                    qIndex      : td.qIndex,
-                    kind        : prompt.kind,
-                    uniqueKey   : prompt.kind === "PERSON"  ? uniqueKey : null,
-                    animeId     : prompt.kind === "WORK"    ? animeId   : null,
-                    stationsMoved, obscurityPct
-                });
+            td.answers.push({
+                qIndex      : td.qIndex,
+                kind        : prompt.kind,
+                uniqueKey   : prompt.kind === "PERSON"  ? uniqueKey : null,
+                animeId     : prompt.kind === "WORK"    ? animeId   : null,
+                stationsMoved, obscurityPct
+            });
 
-                td.qIndex += 1;
+            td.qIndex += 1;
 
-                if (td.qIndex >= cfg.qCount || (dow !== 0 && td.station === 20)) {
-                    td.completed = true;
+            if (td.qIndex >= cfg.qCount || (dow !== 0 && td.station === 20)) {
+                td.completed = true;
 
-                    if (!td.dailyAwarded) {
-                        td.dailyAwarded = true;
-                        let earnedStars = 0;
+                if (!td.dailyAwarded) {
+                    td.dailyAwarded = true;
+                    let earnedStars = 0;
 
-                        if (dow === 0) {
-                            const distFromTokyo = Math.min(td.station, 30 - td.station);
-                            earnedStars         = (20 * Math.min(5, td.laps)) + Math.max(0, 20 - (5 * distFromTokyo));
-                        } else earnedStars      = 6 * td.station;
+                    if (dow === 0) {
+                        const distFromTokyo = Math.min(td.station, 30 - td.station);
+                        earnedStars         = (20 * Math.min(5, td.laps)) + Math.max(0, 20 - (5 * distFromTokyo));
+                    } else earnedStars      = 6 * td.station;
 
-                        td.dailyEarned  = earnedStars;
-                        save.stars      += earnedStars;
+                    td.dailyEarned  = earnedStars;
+                    save.stars      += earnedStars;
 
-                        if (earnedStars >= 120) {
-                            if (!save.tabiWeekly.completedDates.includes(dailyBanners.jstDate)) save.tabiWeekly.completedDates.push(dailyBanners.jstDate);
+                    if (earnedStars >= 120) {
+                        if (!save.tabiWeekly.completedDates.includes(dailyBanners.jstDate)) save.tabiWeekly.completedDates.push(dailyBanners.jstDate);
 
-                            if (save.tabiWeekly.completedDates.length >= 5 && !save.tabiWeekly.weeklyAwarded) {
-                                save.tabiWeekly.weeklyAwarded = true;
-                                save.stars += 120;
-                            }
+                        if (save.tabiWeekly.completedDates.length >= 5 && !save.tabiWeekly.weeklyAwarded) {
+                            save.tabiWeekly.weeklyAwarded = true;
+                            save.stars += 120;
                         }
                     }
                 }
@@ -2178,7 +2189,7 @@ serve(async (req) => {
 
             const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
             if (conflictResponse) return conflictResponse;
-            return new Response(JSON.stringify({save, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+            return new Response(JSON.stringify({tabiDaily: save.tabiDaily, tabiWeekly: save.tabiWeekly, stars: save.stars, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         }
 
         const lockedSet             = new Set(save.lockedCards || []);

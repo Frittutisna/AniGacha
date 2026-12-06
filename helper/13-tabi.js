@@ -96,6 +96,8 @@ let tabiWeeklyState             = null;
 let tabiAnimeCatalog            = [];
 let tabiPromptsCache            = {key: null, prompts: []};
 let tabiBusy                    = false;
+let tabiSyncQueue               = Promise.resolve();
+let tabiPendingSyncs            = 0;
 let tabiTimerRaf                = null;
 let tabiActiveQuestionKey       = null;
 let tabiQuestionReadyAt         = 0;
@@ -872,12 +874,11 @@ function tabiEnsureLocalState() {
     if (!tabiWeeklyState) tabiWeeklyState = {weekStart: today, completedDates: [], weeklyAwarded: false};
 }
 
-function tabiApplyState(saveData) {
+function tabiApplyState(saveData, shouldRender = true) {
     if (!saveData)              return;
     if (saveData.tabiDaily)     tabiState       = {...saveData.tabiDaily};
     if (saveData.tabiWeekly)    tabiWeeklyState = {...saveData.tabiWeekly};
-
-    tabiRender();
+    if (shouldRender)           tabiRender();
 }
 
 let tabiPrewarmedTrainSeed = null;
@@ -978,7 +979,7 @@ function tabiRenderLogHTML(logPrefix, cfg, prompts, runState = tabiActiveRun()) 
     const animePart     = charAnimeTitle ? ` <span class="text-xs font-normal text-slate-500 dark:text-slate-400">from ${escapeHTML(charAnimeTitle)}</span>` : "";
     const logKey        = `${logPrefix}:${qIdx}`;
     const isOpen        = tabiExpandedQuestionLogs.has(logKey);
-    const tiersData     = promptObj ? tabiGetAnswersByTier(promptObj, cfg.maxStep) : [];
+    const tiersData     = (isOpen && promptObj) ? tabiGetAnswersByTier(promptObj, cfg.maxStep) : [];
     const visibleTiers  = cfg.maxStep === 30 ? [6, 12, 18, 24, 30] : tiersData.map((_, i) => i + 1);
 
     const tiersHTML = (isOpen && tiersData.length) ? `
@@ -1354,32 +1355,22 @@ async function tabiSubmitAnswer(timedOut = false) {
     tabiStopTimer();
 
     if (currentUser && !isTraining) {
-        tabiBusy = true;
-        document.getElementById("tabi-answer-input").disabled = true;
-        let res = null;
+        const payload = {
+            action    : "TABI_ANSWER",
+            passed    : timedOut,
+            uniqueKey : prompt.kind === "PERSON" ? selectedId : null,
+            animeId   : prompt.kind === "WORK"   ? selectedId : null
+        };
 
-        try {
-            const payload = {
-                action    : "TABI_ANSWER",
-                passed    : timedOut,
-                uniqueKey : prompt.kind === "PERSON" ? selectedId : null,
-                animeId   : prompt.kind === "WORK"   ? selectedId : null
-            };
+        tabiPendingSyncs += 1;
 
-            res = await sendGachaAction(payload);
-            if (res) document.getElementById("tabi-answer-input").value = "";
-        } finally {
-            tabiBusy = false;
-            if (res) tabiRender();
-            else {
-                const inputEl       = document.getElementById("tabi-answer-input");
-                inputEl.disabled    = false;
+        tabiSyncQueue = tabiSyncQueue.then(async () => {
+            const res = await sendGachaAction(payload);
+            tabiPendingSyncs = Math.max(0, tabiPendingSyncs - 1);
 
-                inputEl.focus();
-            }
-        }
-
-        return;
+            if      (res    && tabiPendingSyncs === 0) tabiApplyState(res, true);
+            else if (!res   && tabiPendingSyncs === 0) await sendGachaAction({action: "INIT", discordName});
+        });
     }
 
     let stationsMoved   = 0;
@@ -1731,8 +1722,10 @@ async function tabiConfirmAbort() {
     } else if (currentUser) {
         tabiBusy = true;
 
-        try {await sendGachaAction({action: "TABI_ABORT"})}
-        finally {
+        try {
+            await tabiSyncQueue;
+            if (!tabiState?.completed) await sendGachaAction({action: "TABI_ABORT"});
+        } finally {
             tabiBusy = false;
             tabiRender();
         }
