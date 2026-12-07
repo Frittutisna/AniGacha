@@ -600,10 +600,10 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
         const inLoc = includeLocation ? ` in ${possessive} ${noun}` : "";
 
         switch (part.type) {
-            case "ONE_WORD"         : return `has a one-word ${noun}`;
-            case "TWO_WORDS"        : return `has a two-word ${noun}`;
-            case "THREE_WORDS"      : return `has a three-word ${noun}`;
-            case "FOUR_WORDS"       : return `has a four-word ${noun}`;
+            case "ONE_WORD"         : return `has a 1-word ${noun}`;
+            case "TWO_WORDS"        : return `has a 2-word ${noun}`;
+            case "THREE_WORDS"      : return `has a 3-word ${noun}`;
+            case "FOUR_WORDS"       : return `has a 4-word ${noun}`;
             case "FIVE_PLUS_WORDS"  : return `has 5+ words${inLoc}`;
             case "ALLITERATION"     : return `has the first/last words${inLoc} starting with the same letter`;
             case "DOUBLE_LETTER"    : return `has doubled letters${inLoc}`;
@@ -613,7 +613,7 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
             case "HAS_LETTER"       : return `contains the letter ${part.val}`;
             case "HAS_LETTERS"      : return `contains both letters ${part.val} and ${part.val2}`;
             case "HAS_SUBSTRING"    : return `contains "${part.val}"`;
-            case "HAS_NUMBER"       : return `has a number${inLoc}`;
+            case "HAS_NUMBER"       : return `has 0-9${inLoc}`;
             case "HAS_PUNCTUATION"  : return `has a punctuation/symbol${inLoc}`;
             default                 : return "";
         }
@@ -621,16 +621,16 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
 
     const formatLexStandaloneText = (kind, lexParts) => {
         const subject       = kind === "PERSON" ? "a character" : "an anime";
-        const noun          = kind === "PERSON" ? "name"        : "title";
+        const noun          = kind === "PERSON" ? "full name"   : "full title";
         const possessive    = kind === "PERSON" ? "their"       : "its";
 
         if (lexParts.length === 1) {
             const p = lexParts[0];
 
-            if (p.type === "ONE_WORD")          return `Name ${subject} with a one-word ${noun}`;
-            if (p.type === "TWO_WORDS")         return `Name ${subject} with a two-word ${noun}`;
-            if (p.type === "THREE_WORDS")       return `Name ${subject} with a three-word ${noun}`;
-            if (p.type === "FOUR_WORDS")        return `Name ${subject} with a four-word ${noun}`;
+            if (p.type === "ONE_WORD")          return `Name ${subject} with a 1-word ${noun}`;
+            if (p.type === "TWO_WORDS")         return `Name ${subject} with a 2-word ${noun}`;
+            if (p.type === "THREE_WORDS")       return `Name ${subject} with a 3-word ${noun}`;
+            if (p.type === "FOUR_WORDS")        return `Name ${subject} with a 4-word ${noun}`;
             if (p.type === "FIVE_PLUS_WORDS")   return `Name ${subject} whose ${noun} has 5+ words`;
             if (p.type === "ALLITERATION")      return `Name ${subject} whose first/last words start with the same letter`;
             if (p.type === "DOUBLE_LETTER")     return `Name ${subject} whose ${noun} has doubled letters`;
@@ -640,7 +640,7 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
             if (p.type === "HAS_LETTER")        return `Name ${subject} whose ${noun} contains the letter ${p.val}`;
             if (p.type === "HAS_LETTERS")       return `Name ${subject} whose ${noun} contains both letters ${p.val} and ${p.val2}`;
             if (p.type === "HAS_SUBSTRING")     return `Name ${subject} whose ${noun} contains "${p.val}"`;
-            if (p.type === "HAS_NUMBER")        return `Name ${subject} with a number in ${possessive} ${noun}`;
+            if (p.type === "HAS_NUMBER")        return `Name ${subject} with 0-9 in ${possessive} ${noun}`;
             if (p.type === "HAS_PUNCTUATION")   return `Name ${subject} with a punctuation/symbol in ${possessive} ${noun}`;
         }
 
@@ -658,14 +658,14 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
     };
 
     const formatLexIntersectionSuffix = (kind, part, avoidWith = false) => {
-        const noun = kind === "PERSON"  ? "name"    : "title";
-        const prep = avoidWith          ? "having"  : "with";
+        const noun = kind === "PERSON"  ? "full name"   : "full title";
+        const prep = avoidWith          ? "having"      : "with";
 
         switch (part.type) {
-            case "ONE_WORD"         : return `${prep} a one-word ${noun}`;
-            case "TWO_WORDS"        : return `${prep} a two-word ${noun}`;
-            case "THREE_WORDS"      : return `${prep} a three-word ${noun}`;
-            case "FOUR_WORDS"       : return `${prep} a four-word ${noun}`;
+            case "ONE_WORD"         : return `${prep} a 1-word ${noun}`;
+            case "TWO_WORDS"        : return `${prep} a 2-word ${noun}`;
+            case "THREE_WORDS"      : return `${prep} a 3-word ${noun}`;
+            case "FOUR_WORDS"       : return `${prep} a 4-word ${noun}`;
             case "FIVE_PLUS_WORDS"  : return `whose ${noun} has 5+ words`;
             case "ALLITERATION"     : return `whose first/last words start with the same letter`;
             case "DOUBLE_LETTER"    : return `whose ${noun} has doubled letters`;
@@ -675,7 +675,7 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
             case "HAS_LETTER"       : return `whose ${noun} contains the letter ${part.val}`;
             case "HAS_LETTERS"      : return `whose ${noun} contains both letters ${part.val} and ${part.val2}`;
             case "HAS_SUBSTRING"    : return `whose ${noun} contains "${part.val}"`;
-            case "HAS_NUMBER"       : return `${prep} a number`;
+            case "HAS_NUMBER"       : return `${prep} 0-9`;
             case "HAS_PUNCTUATION"  : return `${prep} a punctuation/symbol`;
             default                 : return "";
         }
