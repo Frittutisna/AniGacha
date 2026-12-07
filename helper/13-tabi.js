@@ -373,9 +373,9 @@ function tabiGetPromptCriteria(p) {
     return criteria;
 }
 
-function tabiGetMovementTier(idx, totalCount, maxStep) {
+function tabiGetMovementTier(idx, totalCount, maxStep, kind = "WORK") {
     const rankRatio     = idx >= 0 ? (idx / Math.max(1, totalCount - 1)) : 0;
-    const curvedRatio   = Math.pow(rankRatio, 0.75);
+    const curvedRatio   = Math.pow(rankRatio, kind === "PERSON" ? 0.5 : 0.75);
 
     return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
 }
@@ -402,7 +402,7 @@ function tabiHasEnoughMatches(prompt, maxStep = 5, minPerTier = 5) {
 
         for (let i = 0; i < totalChars; i++) {
             if (tabiCheckPromptCandidate(prompt, characterPool[i].uniqueKey)) {
-                const tier = tabiGetMovementTier(i, totalChars, maxStep);
+                const tier = tabiGetMovementTier(i, totalChars, maxStep, "PERSON");
                 if (recordTier(tier)) return true;
             }
         }
@@ -456,7 +456,7 @@ function tabiGetAnswersByTier(prompt, maxStep = 5) {
             const c = characterPool[i];
 
             if (tabiCheckPromptCandidate(prompt, c.uniqueKey)) {
-                const tier = tabiGetMovementTier(i, totalChars, maxStep);
+                const tier = tabiGetMovementTier(i, totalChars, maxStep, "PERSON");
                 tiers[tier - 1].push(c.name);
             }
         }
@@ -1380,7 +1380,7 @@ async function tabiSubmitAnswer(timedOut = false) {
         if (prompt.kind === "PERSON") {
             const idx           = characterPool.findIndex(c => c.uniqueKey === selectedId);
             const rankRatio     = idx >= 0 ? (idx / Math.max(1, characterPool.length - 1)) : 0;
-            const curvedRatio   = Math.pow      (rankRatio, 0.75);
+            const curvedRatio   = Math.pow      (rankRatio, 0.5);
             obscurityPct        = Math.round    (rankRatio * 100);
             stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
         } else {

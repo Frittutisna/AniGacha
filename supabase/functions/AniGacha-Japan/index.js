@@ -1827,9 +1827,9 @@ serve(async (req) => {
                 return criteria;
             };
 
-            const getMovementTier = (idx, totalCount, maxStep) => {
+            const getMovementTier = (idx, totalCount, maxStep, kind = "WORK") => {
                 const rankRatio     = idx >= 0 ? (idx / Math.max(1, totalCount - 1)) : 0;
-                const curvedRatio   = Math.pow(rankRatio, 0.75);
+                const curvedRatio   = Math.pow(rankRatio, kind === "PERSON" ? 0.5 : 0.75);
 
                 return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
             };
@@ -1856,7 +1856,7 @@ serve(async (req) => {
 
                     for (const c of gameData.charMap.values()) {
                         if (checkPromptRule(prompt, c, c.charIdx)) {
-                            const tier = getMovementTier(c.charIdx, totalChars, cfg.maxStep);
+                            const tier = getMovementTier(c.charIdx, totalChars, cfg.maxStep, "PERSON");
                             if (recordTier(tier)) return true;
                         }
                     }
@@ -2127,7 +2127,7 @@ serve(async (req) => {
                     if (!checkPromptRule(prompt, char, charIdx)) throw new Error("Wrong character");
 
                     const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
-                    const curvedRatio   = Math.pow      (rankRatio, 0.75);
+                    const curvedRatio   = Math.pow      (rankRatio, 0.5);
                     obscurityPct        = Math.round    (rankRatio * 100);
                     stationsMoved       = Math.max      (1, Math.min(cfg.maxStep, Math.ceil(curvedRatio * cfg.maxStep)));
                 } else {
