@@ -299,6 +299,14 @@ function tabiCheckSingleLexPart(str, part) {
     }
 }
 
+function tabiGetCharacterNameVariants(name) {
+    const trimmed = String(name || "").trim();
+    if (!trimmed) return [];
+
+    const words = trimmed.split(/\s+/);
+    return words.length === 2 ? [trimmed, `${words[1]} ${words[0]}`] : [trimmed];
+}
+
 function tabiCheckLexicalRule(rawStrings, lexParts) {
     const strings = (rawStrings || []).filter(Boolean).map(s => String(s).trim());
     if (!strings.length || !Array.isArray(lexParts) || !lexParts.length) return false;
@@ -310,6 +318,8 @@ function tabiCheckPromptCandidate(p, id) {
         const c = characterMap.get(id);
         if (!c) return false;
 
+        const nameVariants = tabiGetCharacterNameVariants(c.name);
+
         if (p.rule === "GENRE")                                                                 return tabiHasGenre(c.genres, p.value);
         if (p.rule === "SOURCE")                                                                return c.source === p.value;
         if (["ERA", "STUDIO", "FRANCHISE"]                                  .includes(p.rule))  return Boolean(p.keys?.has(id));
@@ -317,10 +327,10 @@ function tabiCheckPromptCandidate(p, id) {
         if (p.rule === "INT_GENRE_SOURCE")                                                      return tabiHasGenre(c.genres, p.genre)  && c.source === p.source;
         if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO"]                         .includes(p.rule))  return c.source === p.source            && Boolean(p.keys?.has(id));
         if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_STUDIO_FRANCHISE"] .includes(p.rule))  return Boolean(p.keysA?.has(id))        && Boolean(p.keysB?.has(id));
-        if (p.rule === "INT_LEX_GENRE")                                                         return tabiHasGenre(c.genres, p.genre)  && tabiCheckLexicalRule([c.name], p.lexParts);
-        if (p.rule === "INT_LEX_SOURCE")                                                        return c.source === p.source            && tabiCheckLexicalRule([c.name], p.lexParts);
-        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE"]          .includes(p.rule))  return Boolean(p.keys?.has(id))         && tabiCheckLexicalRule([c.name], p.lexParts);
-        if (p.rule === "LEX" || p.rule === "LEX_COMBO")                                         return tabiCheckLexicalRule([c.name], p.lexParts);
+        if (p.rule === "INT_LEX_GENRE")                                                         return tabiHasGenre(c.genres, p.genre)  && tabiCheckLexicalRule(nameVariants, p.lexParts);
+        if (p.rule === "INT_LEX_SOURCE")                                                        return c.source === p.source            && tabiCheckLexicalRule(nameVariants, p.lexParts);
+        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE"]          .includes(p.rule))  return Boolean(p.keys?.has(id))         && tabiCheckLexicalRule(nameVariants, p.lexParts);
+        if (p.rule === "LEX" || p.rule === "LEX_COMBO")                                         return tabiCheckLexicalRule(nameVariants, p.lexParts);
 
         return true;
     } else {
@@ -1261,35 +1271,38 @@ function tabiFindClosestFuzzyMatch(rawInput, prompt) {
     let bestScore       = Infinity;
 
     for (let i = 0; i < candidates.length; i++) {
-        const {title, norm} = candidates[i];
-        if (!norm) continue;
+        const {title, norm, norms = [norm]} = candidates[i];
 
-        let tier    = 3;
-        let score   = 0;
+        for (const n of norms) {
+            if (!n) continue;
 
-        if (norm === normQuery) {
-            tier            = 0;
-            score           = 0;
-        } else if (norm.startsWith(normQuery)) {
-            tier            = 1;
-            score           = norm.length - normQuery.length;
-        } else if (norm.includes(normQuery)) {
-            tier            = 2;
-            score           = norm.indexOf(normQuery) * 10 + (norm.length - normQuery.length);
-        } else {
-            const maxLen    = Math.max(norm.length, normQuery.length);
-            const dist      = tabiLevenshtein(normQuery, norm);
+            let tier    = 3;
+            let score   = 0;
 
-            if (dist > Math.max(2, Math.floor(maxLen * 0.4))) continue;
+            if (n === normQuery) {
+                tier            = 0;
+                score           = 0;
+            } else if (n.startsWith(normQuery)) {
+                tier            = 1;
+                score           = n.length - normQuery.length;
+            } else if (n.includes(normQuery)) {
+                tier            = 2;
+                score           = n.indexOf(normQuery) * 10 + (n.length - normQuery.length);
+            } else {
+                const maxLen    = Math.max(n.length, normQuery.length);
+                const dist      = tabiLevenshtein(normQuery, n);
 
-            tier            = 3;
-            score           = dist * 10 + Math.abs(norm.length - normQuery.length);
-        }
+                if (dist > Math.max(2, Math.floor(maxLen * 0.4))) continue;
 
-        if (tier < bestTier || (tier === bestTier && score < bestScore) || (tier === bestTier && score === bestScore && bestTitle !== null && title.localeCompare(bestTitle) < 0)) {
-            bestTier    = tier;
-            bestScore   = score;
-            bestTitle   = title;
+                tier            = 3;
+                score           = dist * 10 + Math.abs(n.length - normQuery.length);
+            }
+
+            if (tier < bestTier || (tier === bestTier && score < bestScore) || (tier === bestTier && score === bestScore && bestTitle !== null && title.localeCompare(bestTitle) < 0)) {
+                bestTier    = tier;
+                bestScore   = score;
+                bestTitle   = title;
+            }
         }
     }
 
@@ -1301,7 +1314,7 @@ function tabiFindExactMatch(rawInput, prompt) {
     if (!q || !prompt || !tabiState) return null;
 
     if (prompt.kind === "PERSON") {
-        const matches = characterPool.filter(c => tabiNormalizeText(c.name) === q && tabiCheckPromptCandidate(prompt, c.uniqueKey));
+        const matches = characterPool.filter(c => tabiGetCharacterNameVariants(c.name).some(v => tabiNormalizeText(v) === q) && tabiCheckPromptCandidate(prompt, c.uniqueKey));
         if (!matches.length) return null;
 
         return matches.reduce((best, c) => {
@@ -1459,7 +1472,14 @@ function tabiHandleTierToggleClick(e) {
 document.getElementById("tabi-history-list")?.  addEventListener("click", tabiHandleTierToggleClick);
 document.getElementById("tabi-step-log")?.      addEventListener("click", tabiHandleTierToggleClick);
 
+let tabiSugDebounceTimer = null;
+
 function tabiHideSuggestions() {
+    if (tabiSugDebounceTimer !== null) {
+        clearTimeout(tabiSugDebounceTimer);
+        tabiSugDebounceTimer = null;
+    }
+
     const wrap = document.getElementById("tabi-suggestions");
 
     if (wrap) {
@@ -1472,18 +1492,23 @@ function tabiHideSuggestions() {
     tabiRenderedSugCount    = 0;
 }
 
+const tabiCandidatePoolCache = {PERSON: null, WORK: null};
+
 function tabiGetCandidatePool(prompt) {
+    if (tabiCandidatePoolCache[prompt.kind]) return tabiCandidatePoolCache[prompt.kind];
+
     const seen = new Set();
     const list = [];
 
     if (prompt.kind === "PERSON") {
         for (let i = 0; i < characterPool.length; i++) {
-            const name = characterPool[i].name;
-            const norm = tabiNormalizeText(name);
+            const name  = characterPool[i].name;
+            const norms = [...new Set(tabiGetCharacterNameVariants(name).map(tabiNormalizeText).filter(Boolean))];
 
-            if (!norm || seen.has(norm)) continue;
-            seen.add(norm);
-            list.push({title: name, norm});
+            if (!norms.length || seen.has(norms[0])) continue;
+
+            seen.add(norms[0]);
+            list.push({title: name, norm: norms[0], norms});
         }
     } else {
         for (let i = 0; i < tabiAnimeCatalog.length; i++) {
@@ -1499,6 +1524,7 @@ function tabiGetCandidatePool(prompt) {
         }
     }
 
+    tabiCandidatePoolCache[prompt.kind] = list;
     return list;
 }
 
@@ -1506,11 +1532,18 @@ function tabiRankMatches(candidates, normQuery) {
     const matches = [];
 
     for (let i = 0; i < candidates.length; i++) {
-        const {title, norm} = candidates[i];
-        if (!norm.includes(normQuery)) continue;
+        const {title, norm, norms = [norm]} = candidates[i];
+        let bestTier = Infinity;
 
-        const matchTier = norm === normQuery ? 0 : norm.startsWith(normQuery) ? 1 : 2;
-        matches.push({title, norm, matchTier});
+        for (const n of norms) {
+            if (!n.includes(normQuery)) continue;
+
+            const tier = n === normQuery ? 0 : n.startsWith(normQuery) ? 1 : 2;
+            if (tier < bestTier) bestTier = tier;
+        }
+
+        if (bestTier === Infinity) continue;
+        matches.push({title, norm, matchTier: bestTier});
     }
 
     matches.sort((a, b) => a.matchTier - b.matchTier || a.norm.length - b.norm.length || a.title.localeCompare(b.title));
@@ -1567,6 +1600,7 @@ document.getElementById("tabi-suggestions")?.addEventListener("scroll", (e) => {
 }, {passive: true});
 
 document.getElementById("tabi-answer-input")?.addEventListener("input", (e) => {
+    const inputEl   = e.target;
     const wrap      = document.getElementById("tabi-suggestions");
     const activeRun = tabiActiveRun();
 
@@ -1580,7 +1614,7 @@ document.getElementById("tabi-answer-input")?.addEventListener("input", (e) => {
         return;
     }
 
-    const q             = tabiNormalizeText(e.target.value);
+    const q             = tabiNormalizeText(inputEl.value);
     tabiSuggestionIndex = -1;
 
     if (!q) {
@@ -1588,8 +1622,17 @@ document.getElementById("tabi-answer-input")?.addEventListener("input", (e) => {
         return;
     }
 
-    tabiFilteredSuggestions = tabiRankMatches(tabiGetCandidatePool(prompt), q);
-    tabiRenderSuggestions(wrap, e.target);
+    if (tabiSugDebounceTimer !== null) clearTimeout(tabiSugDebounceTimer);
+
+    tabiSugDebounceTimer = setTimeout(() => {
+        tabiSugDebounceTimer = null;
+
+        const latestQ = tabiNormalizeText(inputEl.value);
+        if (!latestQ) return;
+
+        tabiFilteredSuggestions = tabiRankMatches(tabiGetCandidatePool(prompt), latestQ);
+        tabiRenderSuggestions(wrap, inputEl);
+    }, 250);
 });
 
 document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) => {
@@ -1647,7 +1690,7 @@ document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) =>
         if (!isEmpty && prompt && tabiIsLexicalPrompt(prompt)) {
             const closest = tabiFindClosestFuzzyMatch(rawVal, prompt);
 
-            if (closest && tabiNormalizeText(closest) !== tabiNormalizeText(rawVal)) {
+            if (closest && closest.toLowerCase() !== rawVal.toLowerCase()) {
                 e.currentTarget.value = closest;
 
                 tabiHideSuggestions();

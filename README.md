@@ -1,4 +1,4 @@
-# AniGacha v0.c.3-rc
+# AniGacha v0.c.4-rc
 
 **AniGacha** is an anime character gacha website with AMQ, Casino, and Tabi side-games built with static client-side hydration, a full in-memory guest simulation mode, and a server-authoritative Supabase Edge Function backed by Discord OAuth and AniList GraphQL integration
 
@@ -7,6 +7,8 @@
 2. Changed "number" to "0-9"
 3. Emphasized entering the full name/title
 4. Reduced difficulty for character questions
+5. Enabled swapped first/last character name lookup
+6. Added debounce for Tabi input
 
 ## Table of Contents
 

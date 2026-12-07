@@ -1775,6 +1775,14 @@ serve(async (req) => {
                 }
             };
 
+            const getCharacterNameVariants = (name) => {
+                const trimmed = String(name || "").trim();
+                if (!trimmed) return [];
+
+                const words = trimmed.split(/\s+/);
+                return words.length === 2 ? [trimmed, `${words[1]} ${words[0]}`] : [trimmed];
+            };
+
             const checkLexicalRule = (rawStrings, lexParts) => {
                 const strings = (rawStrings || []).filter(Boolean).map(s => String(s).trim());
                 if (!strings.length || !Array.isArray(lexParts) || !lexParts.length) return false;
@@ -1784,7 +1792,7 @@ serve(async (req) => {
             const hasGenre = (target, g) => Array.isArray(target.genres) ? target.genres.includes(g) : Boolean(target.genres?.has?.(g));
 
             const checkPromptRule = (prompt, target, idxSetItem) => {
-                const targetStrings = prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english];
+                const targetStrings = prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english];
 
                 if (prompt.rule === "GENRE")                                                                                                    return hasGenre(target, prompt.value);
                 if (prompt.rule === "SOURCE")                                                                                                   return target.source === prompt.value;
