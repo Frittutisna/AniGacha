@@ -2132,7 +2132,9 @@ serve(async (req) => {
                     if (!char) throw new Error("Character not found");
 
                     const charIdx = char.charIdx;
-                    if (!checkPromptRule(prompt, char, charIdx)) throw new Error("Wrong character");
+
+                    if (!checkPromptRule(prompt, char, charIdx))    throw new Error("Wrong character");
+                    if (body.disambiguated !== true)                throw new Error("Specify the anime this character is from");
 
                     const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
                     const curvedRatio   = Math.pow      (rankRatio, 0.5);

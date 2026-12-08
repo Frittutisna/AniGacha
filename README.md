@@ -1,4 +1,4 @@
-# AniGacha v0.c.5-rc
+# AniGacha v0.c.6-rc
 
 **AniGacha** is an anime character gacha website with AMQ, Casino, and Tabi side-games built with static client-side hydration, a full in-memory guest simulation mode, and a server-authoritative Supabase Edge Function backed by Discord OAuth and AniList GraphQL integration
 
@@ -10,6 +10,7 @@
 5. Enabled swapped first/last character name lookup
 6. Added debounce for Tabi input
 7. Emphasized bonus button
+8. Added timer bonus for intersectional/character questions
 
 ## Table of Contents
 
@@ -803,7 +804,7 @@ $$E(s) = M_{\text{total}} + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\fra
 
 ### Overview
 
-**Tabi** is a daily railway trivia mini-game inspired by **[Krillion](https://krillion.io/)** where players travel across Japanese train stations by naming valid anime characters or titles within a **30-second** timer per prompt. Daily prompts are deterministically seeded per JST date across single-/multi-attribute intersection and lexical rules with at least **5** (**1** on Sundays/in Training Mode) valid database matches in each tier, and the route, question count, and target change depending on the weekday:
+**Tabi** is a daily railway trivia mini-game inspired by **[Krillion](https://krillion.io/)** where players travel across Japanese train stations by naming valid anime characters or titles within a base **30-second** timer per prompt. Daily prompts are deterministically seeded per JST date across single-/multi-attribute intersection and lexical rules with at least **5** (**1** on Sundays/in Training Mode) valid database matches in each tier, and the route, question count, and target change depending on the weekday:
 
 <table>
     <thead>
@@ -866,11 +867,19 @@ $$E(s) = M_{\text{total}} + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\fra
     </tbody>
 </table>
 
+### Time
+
+Each question starts with **30 seconds** on the indigo timer:
+
+* **Intersectionals**: Multi-attribute questions adds **15 seconds** to the timer
+* **Verification**: On Character questions, entering a valid character name adds **15 seconds** to the timer and prompts *"Which anime is [Character] from?"* to confirm the source before awarding movement
+* **Overflow**: Whenever the timer exceeds **30 seconds**, a second green timer renders on top of the indigo timer and depletes first before the base 30-second begins draining
+
 ### Movement
 
-Each valid answer advances the player based on the entity's popularity rank ratio $r \in [0, 1]$ (where $0$ is the most popular and $1$ is the most obscure). Timing out or submitting an empty answer passes the turn (**0** stations moved), while invalid/wrong submissions can be re-tried until the 30-second timer expires
+Each valid answer advances the player based on the entity's popularity rank ratio $r \in [0, 1]$ (where $0$ is the most popular and $1$ is the most obscure), using exponent $p = 0.5$ for characters and $p = 0.75$ for anime:
 
-$$\text{Stations Moved} = \max\!\left(1,\; \min\!\left(S_{\max},\; \left\lceil r^{0.75} \cdot S_{\max} \right\rceil\right)\right)$$
+$$\text{Stations Moved} = \max\!\left(1,\; \min\!\left(S_{\max},\; \left\lceil r^{p} \cdot S_{\max} \right\rceil\right)\right)$$
 
 ### Reward
 

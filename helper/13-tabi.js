@@ -90,6 +90,9 @@ const SCHEDULE = {
 };
 
 const TIME_LIMIT                = 30;
+const EXTRA_TIME_BONUS          = 15;
+const TABI_SUG_BATCH_SIZE       = 50;
+const tabiExpandedQuestionLogs  = new Set();
 let tabiState                   = null;
 let tabiTrainingState           = null;
 let tabiWeeklyState             = null;
@@ -101,12 +104,13 @@ let tabiPendingSyncs            = 0;
 let tabiTimerRaf                = null;
 let tabiActiveQuestionKey       = null;
 let tabiQuestionReadyAt         = 0;
+let tabiTimerStartMs            = 0;
+let tabiTimerTotalSec           = TIME_LIMIT;
+let tabiDisambigState           = null;
 let tabiPendingTargetPage       = null;
 let tabiFilteredSuggestions     = [];
 let tabiSuggestionIndex         = -1;
 let tabiRenderedSugCount        = 0;
-const TABI_SUG_BATCH_SIZE       = 50;
-const tabiExpandedQuestionLogs  = new Set();
 
 function tabiShuffleWithSeed(items, seedStr) {
     const arr = items.slice();
@@ -829,6 +833,32 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
     return prompts;
 }
 
+function tabiIsIntersectionalPrompt(prompt) {return Boolean(prompt && String(prompt.rule || "").startsWith("INT_"))}
+
+function tabiUpdateTimerBars(remaining) {
+    const barEl             = document.getElementById("tabi-timer-bar");
+    const extraBarEl        = document.getElementById("tabi-timer-bar-extra");
+    const baseRemaining     = Math.min(TIME_LIMIT, Math.max(0, remaining));
+    const extraRemaining    = Math.max(0, remaining - TIME_LIMIT);
+
+    if (barEl) barEl.style.width = `${(baseRemaining / TIME_LIMIT) * 100}%`;
+
+    if (extraBarEl) {
+        if (extraRemaining > 0) {
+            extraBarEl.classList.remove("hidden");
+            extraBarEl.style.width = `${Math.min(100, (extraRemaining / TIME_LIMIT) * 100)}%`;
+        } else {
+            extraBarEl.classList.add("hidden");
+            extraBarEl.style.width = "0%";
+        }
+    }
+}
+
+function tabiAddTimerSeconds(seconds) {
+    if (tabiTimerRaf === null || !tabiActiveQuestionKey) return;
+    tabiTimerTotalSec += seconds;
+}
+
 function tabiStopTimer() {
     if (tabiTimerRaf !== null) {
         cancelAnimationFrame(tabiTimerRaf);
@@ -838,28 +868,27 @@ function tabiStopTimer() {
     tabiActiveQuestionKey = null;
 }
 
-function tabiStartQuestionTimer(questionKey) {
+function tabiStartQuestionTimer(questionKey, initialLimit = TIME_LIMIT) {
     if (tabiActiveQuestionKey === questionKey && tabiTimerRaf !== null) return;
-
     tabiStopTimer();
-    tabiActiveQuestionKey = questionKey;
 
-    const barEl = document.getElementById("tabi-timer-bar");
-    if (barEl) barEl.style.width = "100%";
+    tabiActiveQuestionKey   = questionKey;
+    tabiTimerStartMs        = performance.now();
+    tabiTimerTotalSec       = initialLimit;
 
-    const start = performance.now();
+    tabiUpdateTimerBars(tabiTimerTotalSec);
 
     const tick = (now) => {
         if (tabiActiveQuestionKey !== questionKey) return;
 
-        const elapsed   = (now - start) / 1000;
-        const remaining = Math.max(0, TIME_LIMIT - elapsed);
+        const elapsed   = (now - tabiTimerStartMs) / 1000;
+        const remaining = Math.max(0, tabiTimerTotalSec - elapsed);
 
-        if (barEl) barEl.style.width = `${(remaining / TIME_LIMIT) * 100}%`;
+        tabiUpdateTimerBars(remaining);
 
-        if (elapsed >= TIME_LIMIT) {
-            tabiStopTimer();
-            tabiSubmitAnswer(true);
+        if (remaining <= 0) {
+            tabiStopTimer       ();
+            tabiSubmitAnswer    (true);
         } else tabiTimerRaf = requestAnimationFrame(tick);
     };
 
@@ -1098,7 +1127,7 @@ function tabiRender() {
         const rulesPill     = document.getElementById("tabi-rules-pill");
 
         if (rulesPill) {
-            const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays/In Training Mode, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30 seconds per question\n5 perfect days in a week awards ★ 120";
+            const rulesText = "Travel between stations by entering the answers to each question\nReach the terminus in the allocated questions\nQuestion count reduces as the week progresses\nOn Sundays/In Training Mode, you must do 5+ laps and return to Tokyo\nObscure answers move you further\n30-60 seconds per question\n5 perfect days in a week awards ★ 120";
 
             rulesPill.setAttribute      ("data-tooltip", rulesText);
             rulesPill.removeAttribute   ("title");
@@ -1143,10 +1172,15 @@ function tabiRender() {
     playPanel.classList.remove  ("hidden");
 
     const prompt    = prompts[run.qIndex];
-    const typeLabel = prompt.kind === "PERSON" ? "Character" : "Anime";
+    const qKey      = `${logPrefix}:${run.qIndex}`;
 
-    document.getElementById("tabi-prompt-subtitle") .textContent    = `Q${run.qIndex + 1}/${cfg.qCount} • ${typeLabel}`;
-    document.getElementById("tabi-prompt-text")     .textContent    = prompt.text;
+    if (tabiDisambigState && tabiDisambigState.qKey !== qKey) tabiDisambigState = null;
+
+    const isDisambig    = Boolean(tabiDisambigState);
+    const typeLabel     = isDisambig ? "Anime" : (prompt.kind === "PERSON" ? "Character" : "Anime");
+
+    document.getElementById("tabi-prompt-subtitle") .textContent = `Q${run.qIndex + 1}/${cfg.qCount} • ${typeLabel}`;
+    document.getElementById("tabi-prompt-text")     .textContent = isDisambig ? `Which anime is ${tabiDisambigState.charName} from?` : prompt.text;
 
     const stepLogEl = document.getElementById("tabi-step-log");
     const logHTML   = tabiRenderLogHTML(logPrefix, cfg, prompts, run);
@@ -1157,7 +1191,7 @@ function tabiRender() {
     const inputEl = document.getElementById("tabi-answer-input");
     const sugWrap = document.getElementById("tabi-suggestions");
 
-    inputEl.placeholder = tabiIsLexicalPrompt(prompt) ? "Auto-Complete Available" : "Dropdown Available";
+    inputEl.placeholder = (!isDisambig && tabiIsLexicalPrompt(prompt)) ? "Auto-Complete Available" : "Dropdown Available";
     inputEl.disabled    = tabiBusy;
 
     if (sugWrap) {
@@ -1169,12 +1203,15 @@ function tabiRender() {
     tabiSuggestionIndex     = -1;
     tabiRenderedSugCount    = 0;
 
-    const qKey = `${logPrefix}:${run.qIndex}`;
-
     if (!tabiBusy) {
-        if (tabiActiveQuestionKey   !== qKey)       tabiQuestionReadyAt = performance.now();
-        tabiStartQuestionTimer(qKey);
-        if (document.activeElement  !== inputEl)    inputEl.focus();
+        if (tabiActiveQuestionKey !== qKey) {
+            tabiQuestionReadyAt = performance.now();
+            const initialLimit  = TIME_LIMIT + (tabiIsIntersectionalPrompt(prompt) ? EXTRA_TIME_BONUS : 0);
+
+            tabiStartQuestionTimer(qKey, initialLimit);
+        }
+
+        if (document.activeElement !== inputEl) inputEl.focus();
     }
 }
 
@@ -1194,6 +1231,7 @@ function tabiHandleTrainStart() {
     const prewarmed         = tabiPrewarmedTrainSeed?.date === today ? tabiPrewarmedTrainSeed : null;
     const seedKey           = prewarmed ? prewarmed.seedKey : `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`;
     tabiPrewarmedTrainSeed  = null;
+    tabiDisambigState       = null;
 
     tabiTrainingState = {
         date        : today,
@@ -1214,6 +1252,8 @@ async function tabiHandleStart() {
     if (tabiBusy) return;
 
     tabiTrainingState = null;
+    tabiDisambigState = null;
+
     tabiEnsureLocalState();
 
     if (currentUser) {
@@ -1309,35 +1349,53 @@ function tabiFindClosestFuzzyMatch(rawInput, prompt) {
     return bestTitle;
 }
 
+function tabiFindMatchingCharacters(rawInput, prompt) {
+    const q = tabiNormalizeText(rawInput);
+    if (!q || !prompt || prompt.kind !== "PERSON") return [];
+
+    return characterPool.filter(c =>
+        tabiGetCharacterNameVariants(c.name).some(v => tabiNormalizeText(v) === q) &&
+        tabiCheckPromptCandidate(prompt, c.uniqueKey)
+    );
+}
+
 function tabiFindExactMatch(rawInput, prompt) {
     const q = tabiNormalizeText(rawInput);
     if (!q || !prompt || !tabiState) return null;
 
-    if (prompt.kind === "PERSON") {
-        const matches = characterPool.filter(c => tabiGetCharacterNameVariants(c.name).some(v => tabiNormalizeText(v) === q) && tabiCheckPromptCandidate(prompt, c.uniqueKey));
-        if (!matches.length) return null;
+    const matches = tabiAnimeCatalog.filter(a => (tabiNormalizeText(a.romaji) === q || tabiNormalizeText(a.english) === q) && tabiCheckPromptCandidate(prompt, a.animeId));
+    if (!matches.length) return null;
 
-        return matches.reduce((best, c) => {
-            const idx       = characterPool.findIndex(x => x.uniqueKey === c.uniqueKey);
-            const rankRatio = idx / Math.max(1, characterPool.length - 1);
-            const bestIdx   = characterPool.findIndex(x => x.uniqueKey === best.uniqueKey);
-            const bestRatio = bestIdx / Math.max(1, characterPool.length - 1);
+    return matches.reduce((best, a) => a.animeRankIdx > best.animeRankIdx ? a : best).animeId;
+}
 
-            return rankRatio > bestRatio ? c : best;
-        }).uniqueKey;
-    } else {
-        const matches = tabiAnimeCatalog.filter(a => (tabiNormalizeText(a.romaji) === q || tabiNormalizeText(a.english) === q) && tabiCheckPromptCandidate(prompt, a.animeId));
-        if (!matches.length) return null;
+function tabiFindDisambigCharacter(rawAnimeInput, candidates) {
+    const q = tabiNormalizeText(rawAnimeInput);
+    if (!q || !Array.isArray(candidates) || !candidates.length) return null;
 
-        return matches.reduce((best, a) => a.animeRankIdx > best.animeRankIdx ? a : best).animeId;
-    }
+    const matchingChars = candidates.filter(c => {
+        const anime = c.animeId ? tabiAnimeMap.get(c.animeId)   : null;
+        const titles = anime    ? [anime.romaji, anime.english] : [c.animeRomaji, c.animeEnglish];
+
+        return titles.some(t => tabiNormalizeText(t) === q);
+    });
+
+    if (!matchingChars.length) return null;
+
+    return matchingChars.reduce((best, c) => {
+        const idx       = characterPool.findIndex(x => x.uniqueKey === c.uniqueKey);
+        const bestIdx   = characterPool.findIndex(x => x.uniqueKey === best.uniqueKey);
+
+        return idx > bestIdx ? c : best;
+    }).uniqueKey;
 }
 
 async function tabiSubmitAnswer(timedOut = false) {
     const activeRun = tabiActiveRun();
     if (tabiBusy || !activeRun?.started || activeRun?.completed) return;
 
-    const {run, isTraining, jstDate, dow, cfg, prompts} = tabiGetRunContext();
+    const {run, isTraining, jstDate, dow, cfg, prompts, logPrefix}  = tabiGetRunContext();
+    const qKey                                                      = `${logPrefix}:${run.qIndex}`;
 
     const prompt = prompts[run.qIndex];
     if (!prompt) return;
@@ -1357,7 +1415,30 @@ async function tabiSubmitAnswer(timedOut = false) {
 
     if (!timedOut) {
         const rawText = document.getElementById("tabi-answer-input")?.value || "";
-        selectedId = tabiFindExactMatch(rawText, prompt);
+
+        if (tabiDisambigState && tabiDisambigState.qKey === qKey) selectedId = tabiFindDisambigCharacter(rawText, tabiDisambigState.candidates);
+        else if (prompt.kind === "PERSON") {
+            const matches = tabiFindMatchingCharacters(rawText, prompt);
+
+            if (matches.length >= 1) {
+                tabiDisambigState = {
+                    qKey,
+                    charName    : matches[0].name,
+                    candidates  : matches
+                };
+
+                tabiAddTimerSeconds(EXTRA_TIME_BONUS);
+                tabiQuestionReadyAt = performance.now();
+
+                const inputEl = document.getElementById("tabi-answer-input");
+                if (inputEl) inputEl.value = "";
+
+                tabiRender();
+                return;
+            }
+
+            selectedId = null;
+        } else selectedId = tabiFindExactMatch(rawText, prompt);
     }
 
     if (!timedOut && !selectedId) {
@@ -1367,12 +1448,16 @@ async function tabiSubmitAnswer(timedOut = false) {
 
     tabiStopTimer();
 
+    const wasDisambiguated  = Boolean(tabiDisambigState);
+    tabiDisambigState       = null;
+
     if (currentUser && !isTraining) {
         const payload = {
-            action    : "TABI_ANSWER",
-            passed    : timedOut,
-            uniqueKey : prompt.kind === "PERSON" ? selectedId : null,
-            animeId   : prompt.kind === "WORK"   ? selectedId : null
+            action        : "TABI_ANSWER",
+            passed        : timedOut,
+            disambiguated : wasDisambiguated,
+            uniqueKey     : prompt.kind === "PERSON" ? selectedId : null,
+            animeId       : prompt.kind === "WORK"   ? selectedId : null
         };
 
         tabiPendingSyncs += 1;
@@ -1495,12 +1580,13 @@ function tabiHideSuggestions() {
 const tabiCandidatePoolCache = {PERSON: null, WORK: null};
 
 function tabiGetCandidatePool(prompt) {
-    if (tabiCandidatePoolCache[prompt.kind]) return tabiCandidatePoolCache[prompt.kind];
+    const kind = tabiDisambigState ? "WORK" : prompt.kind;
+    if (tabiCandidatePoolCache[kind]) return tabiCandidatePoolCache[kind];
 
     const seen = new Set();
     const list = [];
 
-    if (prompt.kind === "PERSON") {
+    if (kind === "PERSON") {
         for (let i = 0; i < characterPool.length; i++) {
             const name  = characterPool[i].name;
             const norms = [...new Set(tabiGetCharacterNameVariants(name).map(tabiNormalizeText).filter(Boolean))];
@@ -1524,7 +1610,7 @@ function tabiGetCandidatePool(prompt) {
         }
     }
 
-    tabiCandidatePoolCache[prompt.kind] = list;
+    tabiCandidatePoolCache[kind] = list;
     return list;
 }
 
@@ -1609,7 +1695,7 @@ document.getElementById("tabi-answer-input")?.addEventListener("input", (e) => {
     const {prompts} = tabiGetRunContext();
     const prompt    = prompts?.[activeRun.qIndex];
 
-    if (!prompt || tabiIsLexicalPrompt(prompt)) {
+    if (!prompt || (!tabiDisambigState && tabiIsLexicalPrompt(prompt))) {
         tabiHideSuggestions();
         return;
     }
@@ -1687,7 +1773,7 @@ document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) =>
 
         if (isEmpty && performance.now() - tabiQuestionReadyAt < 250) return;
 
-        if (!isEmpty && prompt && tabiIsLexicalPrompt(prompt)) {
+        if (!isEmpty && prompt && !tabiDisambigState && tabiIsLexicalPrompt(prompt)) {
             const closest = tabiFindClosestFuzzyMatch(rawVal, prompt);
 
             if (closest && closest.toLowerCase() !== rawVal.toLowerCase()) {
@@ -1754,6 +1840,8 @@ function tabiPromptAbort(targetPage = "HOME") {
 
 async function tabiConfirmAbort() {
     if (tabiBusy) return;
+
+    tabiDisambigState = null;
     const destination = tabiPendingTargetPage;
 
     closeTabiAbortModal ();

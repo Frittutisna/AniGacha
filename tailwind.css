@@ -317,6 +317,9 @@
   .inset-\[26\%\] {
     inset: 26%;
   }
+  .inset-y-0 {
+    inset-block: 0px;
+  }
   .top-0 {
     top: 0px;
   }
