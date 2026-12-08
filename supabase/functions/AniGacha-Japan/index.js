@@ -7,14 +7,14 @@ const corsHeaders = {
 };
 
 const RARITIES = [
-    {tier: "SSR",   spawn: 0.00125, sparkCost: 5000,    sellValue: 256},
-    {tier: "SR",    spawn: 0.00250, sparkCost: 2500,    sellValue: 128},
-    {tier: "S",     spawn: 0.00500, sparkCost: 1000,    sellValue: 64},
-    {tier: "A",     spawn: 0.02000, sparkCost: 500,     sellValue: 32},
-    {tier: "B",     spawn: 0.04000, sparkCost: 250,     sellValue: 16},
-    {tier: "C",     spawn: 0.08000, sparkCost: 100,     sellValue: 8},
-    {tier: "D",     spawn: 0.16000, sparkCost: 50,      sellValue: 4},
-    {tier: "E",     spawn: 0.32000, sparkCost: 25,      sellValue: 2},
+    {tier: "SSR",   spawn: 0.00125, sparkCost: 1000,    sellValue: 256},
+    {tier: "SR",    spawn: 0.00250, sparkCost: 800,     sellValue: 128},
+    {tier: "S",     spawn: 0.00500, sparkCost: 400,     sellValue: 64},
+    {tier: "A",     spawn: 0.02000, sparkCost: 200,     sellValue: 32},
+    {tier: "B",     spawn: 0.04000, sparkCost: 100,     sellValue: 16},
+    {tier: "C",     spawn: 0.08000, sparkCost: 80,      sellValue: 8},
+    {tier: "D",     spawn: 0.16000, sparkCost: 40,      sellValue: 4},
+    {tier: "E",     spawn: 0.32000, sparkCost: 20,      sellValue: 2},
     {tier: "F",     spawn: 0.37125, sparkCost: 10,      sellValue: 1},
 ];
 

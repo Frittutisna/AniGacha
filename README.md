@@ -12,6 +12,7 @@
 7. Emphasized bonus button
 8. Added timer bonus for intersectional/character questions
 9. Added answer search
+10. Reduced spark cost
 
 ## Table of Contents
 
@@ -139,7 +140,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>0.5</td>
             <td>0.125</td>
             <td>0.25</td>
-            <td>5,000</td>
+            <td>1,000</td>
             <td>256</td>
             <td>128</td>
             <td rowspan=3 colspan=2>Yes</td>
@@ -150,7 +151,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>1</td>
             <td>0.25</td>
             <td>0.5</td>
-            <td>2,500</td>
+            <td>800</td>
             <td>128</td>
             <td>64</td>
         </tr>
@@ -160,7 +161,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>2</td>
             <td>0.5</td>
             <td>1</td>
-            <td>1,000</td>
+            <td>400</td>
             <td>64</td>
             <td>32</td>
         </tr>
@@ -169,7 +170,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>Blue</td>
             <td>4</td>
             <td colspan=2>2</td>
-            <td>500</td>
+            <td>200</td>
             <td>32</td>
             <td>16</td>
             <td rowspan=6 colspan=2>No</td>
@@ -179,7 +180,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>Green</td>
             <td>6</td>
             <td colspan=2>4</td>
-            <td>250</td>
+            <td>100</td>
             <td>16</td>
             <td>8</td>
         </tr>
@@ -188,7 +189,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>Yellow</td>
             <td>10</td>
             <td colspan=2>8</td>
-            <td>100</td>
+            <td>80</td>
             <td>8</td>
             <td>4</td>
         </tr>
@@ -196,7 +197,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>D</td>
             <td>Orange</td>
             <td colspan=3>16</td>
-            <td>50</td>
+            <td>40</td>
             <td>4</td>
             <td>3</td>
         </tr>
@@ -205,7 +206,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>Red</td>
             <td>25</td>
             <td colspan=2>32</td>
-            <td>25</td>
+            <td>20</td>
             <td colspan=2>2</td>
         </tr>
         <tr>
