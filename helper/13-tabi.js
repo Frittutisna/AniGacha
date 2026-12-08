@@ -127,9 +127,9 @@ function tabiShuffleWithSeed(items, seedStr) {
 function tabiFormatTierAnswers(items, maxShown = 5, shuffleSeed = "") {
     if (!Array.isArray(items) || items.length === 0) return null;
 
-    const ordered   = shuffleSeed   ? tabiShuffleWithSeed(items, shuffleSeed)                                           : items;
+    const ordered   = shuffleSeed ? tabiShuffleWithSeed(items, shuffleSeed) : items;
     const extraCnt  = ordered.length - maxShown;
-    const parts     = extraCnt > 0  ? [...ordered.slice(0, maxShown).map(escapeHTML), escapeHTML(`${extraCnt} more`)]   : ordered.map(escapeHTML);
+    const parts     = extraCnt > 0 ? [...ordered.slice(0, maxShown).map(escapeHTML), escapeHTML(`${extraCnt.toLocaleString()} more`)] : ordered.map(escapeHTML);
 
     if (parts.length === 1) return parts[0];
     if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
@@ -1022,18 +1022,25 @@ function tabiRenderLogHTML(logPrefix, cfg, prompts, runState = tabiActiveRun()) 
     const visibleTiers  = cfg.maxStep === 30 ? [6, 12, 18, 24, 30] : tiersData.map((_, i) => i + 1);
 
     const tiersHTML = (isOpen && tiersData.length) ? `
-        <div class="pt-1.5 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-            ${visibleTiers.map((tierNum) => {
-                const items         = tiersData[tierNum - 1] || [];
-                const formattedList = tabiFormatTierAnswers(items, 5, `${logPrefix}:${qIdx}:${tierNum}:${titleLang}`);
+        <div class="pt-1.5 space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+            <div class="space-y-0.5">
+                ${visibleTiers.map((tierNum) => {
+                    const items         = tiersData[tierNum - 1] || [];
+                    const formattedList = tabiFormatTierAnswers(items, 5, `${logPrefix}:${qIdx}:${tierNum}:${titleLang}`);
 
-                return `
-                    <div class="leading-snug">
-                        <span class="font-bold text-slate-700 dark:text-slate-200 tabular-nums">${tierNum}:</span>
-                        <span>${formattedList || `<span class="italic text-slate-400 dark:text-slate-500">None</span>`}</span>
-                    </div>
-                `;
-            }).join("")}
+                    return `
+                        <div class="leading-snug">
+                            <span class="font-bold text-slate-700 dark:text-slate-200 tabular-nums">${tierNum}:</span>
+                            <span>${formattedList || `<span class="italic text-slate-400 dark:text-slate-500">None</span>`}</span>
+                        </div>
+                    `;
+                }).join("")}
+            </div>
+            <div class="space-y-1">
+                <input type="text" data-tabi-log-search="${qIdx}" placeholder="Search all answers" autocomplete="off"
+                    class="tabi-log-search-input w-full h-7 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"/>
+                <div data-tabi-log-results="${qIdx}" class="hidden max-h-32 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800"></div>
+            </div>
         </div>
     ` : "";
 
@@ -1386,7 +1393,7 @@ function tabiFindDisambigCharacter(rawAnimeInput, candidates) {
         const idx       = characterPool.findIndex(x => x.uniqueKey === c.uniqueKey);
         const bestIdx   = characterPool.findIndex(x => x.uniqueKey === best.uniqueKey);
 
-        return idx > bestIdx ? c : best;
+        return idx >= bestIdx ? c : best;
     }).uniqueKey;
 }
 
@@ -1554,8 +1561,116 @@ function tabiHandleTierToggleClick(e) {
     if (stepLogEl && !stepLogEl.classList.contains("hidden"))                               stepLogEl.innerHTML = logHTML;
 }
 
+function tabiGetSearchableAnswers(prompt, maxStep) {
+    if (!prompt)                                                                    return [];
+    if (prompt._searchableAnswers && prompt._searchableAnswersLang === titleLang)   return prompt._searchableAnswers;
+
+    const list = [];
+
+    if (prompt.kind === "PERSON") {
+        const totalChars    = characterPool.length;
+        const dedupedByPair = new Map();
+
+        for (let i = 0; i < totalChars; i++) {
+            const c = characterPool[i];
+            if (!tabiCheckPromptCandidate(prompt, c.uniqueKey)) continue;
+
+            const tier      = tabiGetMovementTier(i, totalChars, maxStep, "PERSON");
+            const animeObj  = c.animeId ? tabiAnimeMap.get(c.animeId) : null;
+
+            const animeName = animeObj
+                ? (titleLang === "EN" ? animeObj.english : animeObj.romaji)
+                : (titleLang === "EN" ? (c.animeEnglish || c.animeRomaji || "") : (c.animeRomaji || c.animeEnglish || ""));
+
+            const label     = animeName ? `${c.name} (${animeName})` : c.name;
+            const norms     = [...new Set([...tabiGetCharacterNameVariants(c.name).map(tabiNormalizeText), tabiNormalizeText(label)].filter(Boolean))];
+            const pairKey   = `${tabiNormalizeText(c.name)}|${tabiNormalizeText(animeName)}`;
+
+            dedupedByPair.set(pairKey, {label, tier, norms});
+        }
+
+        list.push(...dedupedByPair.values());
+    } else {
+        const totalAnimes = tabiAnimeCatalog.length;
+
+        for (let i = 0; i < totalAnimes; i++) {
+            const anime = tabiAnimeCatalog[i];
+            if (!tabiCheckPromptCandidate(prompt, anime.animeId)) continue;
+
+            const rankIdx   = anime.animeRankIdx ?? i;
+            const tier      = tabiGetMovementTier(rankIdx, totalAnimes, maxStep);
+            const label     = tabiResolveAnimeTitleForPrompt(anime, prompt, titleLang);
+            const norms     = [...new Set([anime.romaji, anime.english, label].map(tabiNormalizeText).filter(Boolean))];
+
+            list.push({label, tier, norms});
+        }
+    }
+
+    prompt._searchableAnswers       = list;
+    prompt._searchableAnswersLang   = titleLang;
+
+    return list;
+}
+
+function tabiHandleLogAnswerSearch(e) {
+    const input = e.target.closest(".tabi-log-search-input");
+    if (!input) return;
+
+    const qIdx      = Number(input.getAttribute("data-tabi-log-search"));
+    const container = input.parentElement;
+
+    const resultsEl = container?.querySelector(`[data-tabi-log-results="${qIdx}"]`);
+    if (!resultsEl) return;
+
+    const q = tabiNormalizeText(input.value);
+
+    if (!q) {
+        resultsEl.innerHTML = "";
+        resultsEl.classList.add("hidden");
+        return;
+    }
+
+    const {cfg, prompts}    = tabiGetRunContext();
+    const promptObj         = prompts[qIdx];
+    const entries           = tabiGetSearchableAnswers(promptObj, cfg.maxStep);
+    const matched           = [];
+
+    for (let i = 0; i < entries.length; i++) {
+        const entry     = entries[i];
+        let bestTier    = Infinity;
+
+        for (const n of entry.norms) {
+            if (!n.includes(q)) continue;
+
+            const rank = n === q ? 0 : n.startsWith(q) ? 1 : 2;
+            if (rank < bestTier) bestTier = rank;
+        }
+
+        if (bestTier !== Infinity) matched.push({entry, bestTier});
+    }
+
+    matched.sort((a, b) => a.bestTier - b.bestTier || a.entry.label.length - b.entry.label.length || a.entry.label.localeCompare(b.entry.label));
+
+    if (!matched.length) {
+        resultsEl.innerHTML = `<div class="px-2 py-1.5 text-[11px] italic text-slate-400 dark:text-slate-500">No matching answers</div>`;
+        resultsEl.classList.remove("hidden");
+        return;
+    }
+
+    resultsEl.innerHTML = matched.slice(0, 50).map(({entry}) => `
+        <div class="px-2 py-1 flex items-center justify-between gap-2 text-[11px]">
+            <span class="truncate text-slate-700 dark:text-slate-200">${escapeHTML(entry.label)}</span>
+            <span class="shrink-0 font-bold text-slate-700 dark:text-slate-200 tabular-nums">${entry.tier}</span>
+        </div>
+    `).join("");
+
+    resultsEl.classList.remove("hidden");
+}
+
 document.getElementById("tabi-history-list")?.  addEventListener("click", tabiHandleTierToggleClick);
 document.getElementById("tabi-step-log")?.      addEventListener("click", tabiHandleTierToggleClick);
+document.getElementById("tabi-history-list")?.  addEventListener("input", tabiHandleLogAnswerSearch);
+document.getElementById("tabi-step-log")?.      addEventListener("input", tabiHandleLogAnswerSearch);
 
 let tabiSugDebounceTimer = null;
 

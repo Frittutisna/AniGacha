@@ -2131,10 +2131,20 @@ serve(async (req) => {
                     const char = gameData.charMap.get(uniqueKey);
                     if (!char) throw new Error("Character not found");
 
-                    const charIdx = char.charIdx;
+                    let charIdx = char.charIdx;
 
                     if (!checkPromptRule(prompt, char, charIdx))    throw new Error("Wrong character");
                     if (body.disambiguated !== true)                throw new Error("Specify the anime this character is from");
+
+                    const normTargetName    = String(char.name || "").trim().toLowerCase();
+                    const targetAnimeTitles = new Set([char.romaji, char.english].filter(Boolean).map(t => t.trim().toLowerCase()));
+
+                    for (const candidate of gameData.charMap.values()) {
+                        if (candidate.charIdx <= charIdx || (String(candidate.name || "").trim().toLowerCase() !== normTargetName)) continue;
+
+                        const sharesAnime = candidate.animeId === char.animeId || [candidate.romaji, candidate.english].filter(Boolean).some(t => targetAnimeTitles.has(t.trim().toLowerCase()));
+                        if (sharesAnime && checkPromptRule(prompt, candidate, candidate.charIdx)) charIdx = candidate.charIdx;
+                    }
 
                     const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
                     const curvedRatio   = Math.pow      (rankRatio, 0.5);
