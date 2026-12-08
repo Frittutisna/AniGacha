@@ -833,7 +833,12 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
     return prompts;
 }
 
-function tabiIsIntersectionalPrompt(prompt) {return Boolean(prompt && String(prompt.rule || "").startsWith("INT_"))}
+function tabiIsMultiComponentPrompt(prompt) {
+    if (!prompt) return false;
+
+    const rule = String(prompt.rule || "");
+    return (rule.startsWith("INT_") || rule === "LEX_COMBO" || (Array.isArray(prompt.lexParts) && (prompt.lexParts.length > 1 || prompt.lexParts.some(lp => lp.type === "STARTS_ENDS" || lp.type === "HAS_LETTERS"))));
+}
 
 function tabiUpdateTimerBars(remaining) {
     const barEl             = document.getElementById("tabi-timer-bar");
@@ -1213,7 +1218,7 @@ function tabiRender() {
     if (!tabiBusy) {
         if (tabiActiveQuestionKey !== qKey) {
             tabiQuestionReadyAt = performance.now();
-            const initialLimit  = TIME_LIMIT + (tabiIsIntersectionalPrompt(prompt) ? EXTRA_TIME_BONUS : 0);
+            const initialLimit  = TIME_LIMIT + (tabiIsMultiComponentPrompt(prompt) ? EXTRA_TIME_BONUS : 0);
 
             tabiStartQuestionTimer(qKey, initialLimit);
         }
@@ -1582,7 +1587,7 @@ function tabiGetSearchableAnswers(prompt, maxStep) {
                 ? (titleLang === "EN" ? animeObj.english : animeObj.romaji)
                 : (titleLang === "EN" ? (c.animeEnglish || c.animeRomaji || "") : (c.animeRomaji || c.animeEnglish || ""));
 
-            const label     = animeName ? `${c.name} (${animeName})` : c.name;
+            const label     = animeName ? `${c.name} from ${animeName}` : c.name;
             const norms     = [...new Set([...tabiGetCharacterNameVariants(c.name).map(tabiNormalizeText), tabiNormalizeText(label)].filter(Boolean))];
             const pairKey   = `${tabiNormalizeText(c.name)}|${tabiNormalizeText(animeName)}`;
 
