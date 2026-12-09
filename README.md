@@ -667,11 +667,11 @@ Casino lets signed-in users wager ★ across **4** games, each governed by a sep
 
 ### Deck War
 
-* **Deck and House**: Uses the **56-card** Deck Collection; empty player slots are dealt as unskinned playing cards with no Card Synergy, but still count toward Poker Synergy. The House drafts a 56-card deck with curation strength scaled to the player's Total Deck Synergy and mirrors the player's duplicate level slot-by-slot
-* **Deal and Visibility**: The player is dealt **7** unique cards and the House is dealt **8** unique cards, both ordered ascending by card rank. Before swapping, the House reveals its **7** lowest-rank cards along with their current synergy value and Poker hand, keeping its highest-rank card hidden
-* **Swap**: Before finishing, the player may swap cards one at a time from the remaining cards in their 56-card deck; swapped-out cards are discarded for the round. The $k$-th swap costs $5k$ points, accumulating a total swap penalty:
+* **Deck and House**: Uses the **56-card** Deck Collection. Empty player slots are mirrored by the House and dealt as unskinned playing cards for both sides (0 Card Synergy, still count toward Poker Synergy). For filled slots, the House drafts a deck with curation strength scaled to the player's Total Deck Synergy and mirrors the player's duplicate level slot-by-slot
+* **Deal and Visibility**: The player is dealt **7** unique cards and the House is dealt **8** unique cards. Before swapping, the House reveals its **7** lowest-rank cards along with their current synergy value and Poker hand, keeping its highest-rank card hidden
+* **Swap**: Before finishing, the player may swap cards one at a time from the remaining cards in their 56-card deck; swapped-out cards are discarded for the round. Swap cost escalates independently per-hand slot by **5**, accumulating a total swap penalty:
 
-$$C_{\text{swap}} = \sum_{k=1}^{n_{\text{swaps}}} 5k = \frac{5 \cdot n_{\text{swaps}}(n_{\text{swaps}} + 1)}{2}$$
+$$C_{\text{swap}} = \sum_{i=1}^{7} \frac{5 \cdot n_i(n_i + 1)}{2}$$
 
 * **Scoring ($S_{\text{hand}}$)**: Combines **Total** [Deck Synergy](#synergy) (with $0.5\times$ Card Power) and **Poker Synergy** (best 5-card subset, with Jokers acting as wildcards):
 

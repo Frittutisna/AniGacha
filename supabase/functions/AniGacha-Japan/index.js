@@ -1493,9 +1493,9 @@ serve(async (req) => {
             const sortSlotsByRank = (slots) => [...slots].sort((a, b) => {
                 const [sa, ra]  = a.split(":");
                 const [sb, rb]  = b.split(":");
-                const diff      = (DW_RANK_ORDER[ra] || 0) - (DW_RANK_ORDER[rb] || 0);
+                const diff      = (DW_RANK_ORDER[rb] || 0) - (DW_RANK_ORDER[ra] || 0);
 
-                return diff !== 0 ? diff : (DW_SUIT_ORDER[sa] || 0) - (DW_SUIT_ORDER[sb] || 0);
+                return diff !== 0 ? diff : (DW_SUIT_ORDER[sb] || 0) - (DW_SUIT_ORDER[sa] || 0);
             });
 
             const evaluateBestPokerHand = (slotIds) => {
@@ -1703,6 +1703,8 @@ serve(async (req) => {
                 const houseDeck         = {};
 
                 for (const slotId of allSlots) {
+                    if (!playerDeck[slotId]) continue;
+
                     const pool = bySlot.get(slotId);
                     if (!pool || !pool.length) continue;
 
@@ -1778,10 +1780,11 @@ serve(async (req) => {
                     level   : playerLevels  [slotId] || 0
                 }));
 
+                const slotSwapCounts = Array(7).fill(0);
+
                 save.synergySession = {
                     version         : 2,
-                    bet, playerDeck, playerLevels, playerHand, playerShoe, dealerHand,
-                    swapCount       : 0,
+                    bet, playerDeck, playerLevels, playerHand, playerShoe, dealerHand, slotSwapCounts,
                     totalSwapCost   : 0
                 };
 
@@ -1789,8 +1792,9 @@ serve(async (req) => {
                 if (conflictResponse) return conflictResponse;
 
                 const safeSave      = {...save, synergySession: null};
+                const hiddenCount   = Math.max          (0,             dealerHand.length - 7);
                 const playerEval    = evalDeckWarHand   (playerHand,    7);
-                const dealerVisHand = dealerHand.slice  (0,             7);
+                const dealerVisHand = dealerHand.slice  (hiddenCount);
                 const dealerVisEval = evalDeckWarHand   (dealerVisHand, 7);
 
                 return new Response(JSON.stringify({
@@ -1801,12 +1805,12 @@ serve(async (req) => {
                         payout                  : 0,
                         playerHand,
                         dealerVisibleHand       : dealerVisHand,
-                        dealerHiddenCount       : dealerHand    .length - 7,
+                        dealerHiddenCount       : hiddenCount,
                         dealerVisibleSynergy    : dealerVisEval .score,
                         dealerVisiblePoker      : dealerVisEval .pokerLabel,
                         playerSynergy           : playerEval    .score,
                         playerPoker             : playerEval    .pokerLabel,
-                        swapCount               : 0,
+                        slotSwapCounts,
                         totalSwapCost           : 0,
                         playerNetSynergy        : playerEval    .score,
                         remainingShoe           : playerShoe    .length,
@@ -1834,21 +1838,22 @@ serve(async (req) => {
                     level   : syn.playerLevels?.    [nextSlotId] || 0
                 };
 
-                const cost          = (syn.swapCount + 1) * SWAP_STEP;
-                syn.playerHand[idx] = nextEntry;
-                const sortedSlots   = sortSlotsByRank(syn.playerHand.map(c => c.slotId));
-                const bySlotMap     = new Map(syn.playerHand.map(c => [c.slotId, c]));
-                syn.playerHand      = sortedSlots.map(s => bySlotMap.get(s));
+                if (!Array.isArray(syn.slotSwapCounts) || syn.slotSwapCounts.length !== syn.playerHand.length) syn.slotSwapCounts = Array(syn.playerHand.length).fill(0);
 
-                syn.swapCount       += 1;
-                syn.totalSwapCost   += cost;
+                const slotSwaps = Math.max(0, Math.floor(Number(syn.slotSwapCounts[idx]) || 0));
+                const cost      = (slotSwaps + 1) * SWAP_STEP;
+
+                syn.playerHand      [idx]   =   nextEntry;
+                syn.slotSwapCounts  [idx]   =   slotSwaps + 1;
+                syn.totalSwapCost           +=  cost;
 
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
                 const safeSave      = {...save, synergySession: null};
+                const hiddenCount   = Math.max              (0,                 syn.dealerHand.length - 7);
                 const playerEval    = evalDeckWarHand       (syn.playerHand,    7);
-                const dealerVisHand = syn.dealerHand.slice  (0,                 7);
+                const dealerVisHand = syn.dealerHand.slice  (hiddenCount);
                 const dealerVisEval = evalDeckWarHand       (dealerVisHand,     7);
 
                 return new Response(JSON.stringify({
@@ -1860,12 +1865,12 @@ serve(async (req) => {
                         playerHand              : syn               .playerHand,
                         swappedInSlot           : nextSlotId,
                         dealerVisibleHand       : dealerVisHand,
-                        dealerHiddenCount       : syn.dealerHand    .length - 7,
+                        dealerHiddenCount       : hiddenCount,
                         dealerVisibleSynergy    : dealerVisEval     .score,
                         dealerVisiblePoker      : dealerVisEval     .pokerLabel,
                         playerSynergy           : playerEval        .score,
                         playerPoker             : playerEval        .pokerLabel,
-                        swapCount               : syn               .swapCount,
+                        slotSwapCounts          : syn               .slotSwapCounts,
                         totalSwapCost           : syn               .totalSwapCost,
                         playerNetSynergy        : playerEval        .score - syn.totalSwapCost,
                         remainingShoe           : syn.playerShoe    .length,
@@ -1903,7 +1908,6 @@ serve(async (req) => {
                     dealerHiddenCount   : 0,
                     playerSynergy       : playerEval    .score,
                     playerPoker         : playerEval    .pokerLabel,
-                    swapCount           : syn           .swapCount,
                     totalSwapCost       : syn           .totalSwapCost,
                     playerNetSynergy,
                     dealerSynergy,
