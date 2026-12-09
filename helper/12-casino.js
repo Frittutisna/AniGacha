@@ -31,14 +31,20 @@ const DW_HOUSE_EXTRA_CARDS    = 3;
 const SYNERGY_SWAP_STEP       = 5;
 const CASINO_DAILY_BET_CAP    = 1000;
 
-function getCasinoClientJstDate() {
-    return new Intl.DateTimeFormat("en-CA", {
-        timeZone    : "Asia/Tokyo",
-        year        : "numeric",
-        month       : "2-digit",
-        day         : "2-digit"
-    }).format(new Date());
-}
+const CASINO_JST_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
+    timeZone    : "Asia/Tokyo",
+    year        : "numeric",
+    month       : "2-digit",
+    day         : "2-digit"
+});
+
+let casinoBjLastDealerSig   = "";
+let casinoBjLastPlayerSig   = "";
+let casinoSynLastDealerSig  = "";
+let casinoSynLastPlayerSig  = "";
+let casinoSynDeckIndex      = null;
+
+function getCasinoClientJstDate() {return CASINO_JST_DATE_FMT.format(new Date())}
 
 function getRemainingDailyCasinoBet(gameKey) {
     if (!currentUser) return CASINO_DAILY_BET_CAP;
@@ -113,7 +119,7 @@ function evaluateBlackjackHand(cards) {
     return total;
 }
 
-function renderCasinoCardHTML(slotId) {
+function renderCasinoCardHTML(slotId, cleanDeck = null) {
     if (!slotId) return `
         <div class="w-24 sm:w-28 rounded-lg overflow-hidden bg-slate-800 border-2 border-slate-600 text-white flex flex-col select-none shrink-0">
             <div class="relative aspect-[3/4] w-full flex items-center justify-center bg-gradient-to-br from-slate-700 to-slate-900">
@@ -129,8 +135,8 @@ function renderCasinoCardHTML(slotId) {
     const suitStyle     = getDeckSuitStyle(suit);
     const rankLabel     = `${rank} ${suitStyle.symbol}`;
     const fullRankSuit  = `${getDeckRankFullName(rank)} of ${suit}`;
-    const cleanDeck     = typeof getSanitizedDeck === "function" ? getSanitizedDeck(playerDeck) : playerDeck;
-    const assignedKey   = cleanDeck?.[slotId] || null;
+    const deck          = cleanDeck || (typeof getSanitizedDeck === "function" ? getSanitizedDeck(playerDeck) : playerDeck);
+    const assignedKey   = deck?.[slotId] || null;
     const char          = assignedKey ? characterMap.get(assignedKey) : null;
 
     if (char) {
@@ -154,7 +160,7 @@ function renderCasinoCardHTML(slotId) {
             </span>`;
 
         const imgHtml = char.imageUrl
-            ? `<img src="${char.imageUrl}" alt="${safeName}" loading="lazy"
+            ? `<img src="${char.imageUrl}" alt="${safeName}" decoding="async"
                 onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
                 class="w-full h-full object-cover object-top" />
                <div style="display:none" class="w-full h-full bg-slate-200 dark:bg-slate-800 items-center justify-center text-slate-500 dark:text-slate-400 p-2 text-center">
@@ -229,8 +235,16 @@ function renderBlackjackUI() {
     }
 
     if (!casinoBjState) {
-        dealerWrap      .innerHTML   = `<span class="text-sm text-slate-500">Place a bet and press Deal</span>`;
-        playerWrap      .innerHTML   = "";
+        if (casinoBjLastDealerSig !== "__EMPTY__") {
+            dealerWrap.innerHTML    = `<span class="text-sm text-slate-500">Place a bet and press Deal</span>`;
+            casinoBjLastDealerSig   = "__EMPTY__";
+        }
+
+        if (casinoBjLastPlayerSig !== "") {
+            playerWrap.innerHTML    = "";
+            casinoBjLastPlayerSig   = "";
+        }
+
         dealerScoreEl   .textContent = "0";
         playerScoreEl   .textContent = "0";
 
@@ -246,12 +260,32 @@ function renderBlackjackUI() {
     }
 
     const {status, bet, payout, playerCards, dealerCards, playerScore, dealerScore} = casinoBjState;
-    const isActive                                                                  = status === "ACTIVE";
 
-    dealerWrap      .innerHTML      = dealerCards.map(renderCasinoCardHTML).join("");
-    playerWrap      .innerHTML      = playerCards.map(renderCasinoCardHTML).join("");
-    dealerScoreEl   .textContent    = isActive ? `${dealerScore}+?` : `${dealerScore}`;
-    playerScoreEl   .textContent    = `${playerScore}`;
+    const isActive  = status === "ACTIVE";
+    const cleanDeck = typeof getSanitizedDeck === "function" ? getSanitizedDeck(playerDeck) : playerDeck;
+
+    const makeBjSig = (cards) => cards.map(slotId => {
+        if (!slotId) return "?";
+
+        const key = cleanDeck?.[slotId] || "";
+        return `${slotId}|${key}|${key ? (inventory[key] || 1) : 0}|${key && lockedCards.has(key) ? 1 : 0}`;
+    }).join(",");
+
+    const dealerSig = makeBjSig(dealerCards);
+    const playerSig = makeBjSig(playerCards);
+
+    if (dealerSig !== casinoBjLastDealerSig) {
+        dealerWrap.innerHTML    = dealerCards.map(slotId => renderCasinoCardHTML(slotId, cleanDeck)).join("");
+        casinoBjLastDealerSig   = dealerSig;
+    }
+
+    if (playerSig !== casinoBjLastPlayerSig) {
+        playerWrap.innerHTML    = playerCards.map(slotId => renderCasinoCardHTML(slotId, cleanDeck)).join("");
+        casinoBjLastPlayerSig   = playerSig;
+    }
+
+    dealerScoreEl.textContent = isActive ? `${dealerScore}+?` : `${dealerScore}`;
+    playerScoreEl.textContent = `${playerScore}`;
 
     actionRow.classList.toggle("hidden",    !isActive);
     actionRow.classList.toggle("grid",      isActive);
@@ -435,7 +469,8 @@ async function runBlackjackAction(subAction) {
         }
 
         if (nextGame && subAction === "STAND" && Array.isArray(nextGame.dealerCards) && nextGame.dealerCards.length >= 2) {for (let i = 2; i <= nextGame.dealerCards.length; i++) {
-                await casinoSleep(2500);
+                await casinoSleep(1000);
+
                 if (i === nextGame.dealerCards.length) break;
                 const shownCards = nextGame.dealerCards.slice(0, i);
 
@@ -546,13 +581,14 @@ function sortDeckWarSlots(slots = []) {
     });
 }
 
+const DW_SUIT_IDX = {Spades: 0, Hearts: 1, Diamonds: 2, Clubs: 3};
+
 function evaluateDeckWarPokerHand(slotIds = []) {
     let jokers          = 0;
     const rankCounts    = new Int8Array(15);
     const suitCounts    = new Int8Array(4);
     const suitRanks     = [0, 0, 0, 0];
     let allRanksMask    = 0;
-    const suitIdxMap    = {Spades: 0, Hearts: 1, Diamonds: 2, Clubs: 3};
 
     for (const slotId of (slotIds || [])) {
         if (!slotId) continue;
@@ -564,7 +600,7 @@ function evaluateDeckWarPokerHand(slotIds = []) {
         }
 
         const rn = DW_RANK_NUM  [rank];
-        const si = suitIdxMap   [suit];
+        const si = DW_SUIT_IDX  [suit];
 
         if (!rn || si == null) continue;
 
@@ -744,7 +780,7 @@ function renderSynergyCardHTML(entry, {selectable = false, selected = false, hid
         </span>`;
 
     const imgHtml = char.imageUrl
-        ? `<img src="${char.imageUrl}" alt="${safeName}" loading="lazy"
+        ? `<img src="${char.imageUrl}" alt="${safeName}" decoding="async"
             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
             class="w-full h-full object-cover object-top" />
            <div style="display:none" class="w-full h-full bg-slate-200 dark:bg-slate-800 items-center justify-center text-slate-500 dark:text-slate-400 p-1 text-center">
@@ -804,14 +840,23 @@ function renderSynergyUI() {
     }
 
     if (!casinoSynState) {
-        dealerWrap      .className      = "flex flex-wrap justify-center gap-2 min-h-[8.5rem] items-center";
-        playerWrap      .className      = "flex flex-wrap justify-center gap-2 min-h-[8.5rem] items-center";
-        dealerWrap      .innerHTML      = `<span class="text-sm text-slate-500">Place a bet and press Deal</span>`;
-        playerWrap      .innerHTML      = "";
-        dealerScoreEl   .textContent    = "0";
-        synScoreEl      .textContent    = "0";
-        swapCostEl      .textContent    = "0";
-        netScoreEl      .textContent    = "0";
+        dealerWrap.className = "flex flex-wrap justify-center gap-2 min-h-[8.5rem] items-center";
+        playerWrap.className = "flex flex-wrap justify-center gap-2 min-h-[8.5rem] items-center";
+
+        if (casinoSynLastDealerSig !== "__EMPTY__") {
+            dealerWrap.innerHTML    = `<span class="text-sm text-slate-500">Place a bet and press Deal</span>`;
+            casinoSynLastDealerSig  = "__EMPTY__";
+        }
+
+        if (casinoSynLastPlayerSig !== "") {
+            playerWrap.innerHTML    = "";
+            casinoSynLastPlayerSig  = "";
+        }
+
+        dealerScoreEl   .textContent = "0";
+        synScoreEl      .textContent = "0";
+        swapCostEl      .textContent = "0";
+        netScoreEl      .textContent = "0";
 
         statusBanner?.  classList.add       ("hidden");
         actionRow?.     classList.add       ("hidden");
@@ -854,22 +899,32 @@ function renderSynergyUI() {
     const nextSwapCost  = selectedIdx !== -1 ? ((slotSwapCounts[selectedIdx] || 0) + 1) * SYNERGY_SWAP_STEP : SYNERGY_SWAP_STEP;
 
     if (isActive) {
-        const extraRowHtml          = dealerHiddenCount > 0 ? `<div class="dw-extra-row">${Array.from({length: Math.max(0, dealerHiddenCount)}, () => renderSynergyCardHTML(null, {hidden: true, isDealer: true})).join("")}</div>` : "";
-        const baseRowHtml           = `<div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5 items-center">${dealerVisibleHand.map(c => renderSynergyCardHTML(c, {isDealer: true})).join("")}</div>`;
-        dealerWrap.innerHTML        = extraRowHtml + baseRowHtml;
-        dealerScoreEl.textContent   = dealerVisibleSynergy != null ? `${dealerVisibleSynergy.toLocaleString()}+?${dealerVisiblePoker ? ` (${dealerVisiblePoker})` : ""}` : "?";
+        const dealerSig = `A|${dealerHiddenCount}|${dealerVisibleHand.map(c => `${c.slotId}:${c.key || ""}:${c.level || 0}`).join(",")}`;
+
+        if (dealerSig !== casinoSynLastDealerSig) {
+            const extraRowHtml      = dealerHiddenCount > 0 ? `<div class="dw-extra-row">${Array.from({length: Math.max(0, dealerHiddenCount)}, () => renderSynergyCardHTML(null, {hidden: true, isDealer: true})).join("")}</div>` : "";
+            const baseRowHtml       = `<div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5 items-center">${dealerVisibleHand.map(c => renderSynergyCardHTML(c, {isDealer: true})).join("")}</div>`;
+            dealerWrap.innerHTML    = extraRowHtml + baseRowHtml;
+            casinoSynLastDealerSig  = dealerSig;
+        }
+
+        dealerScoreEl.textContent = dealerVisibleSynergy != null ? `${dealerVisibleSynergy.toLocaleString()}+?${dealerVisiblePoker ? ` (${dealerVisiblePoker})` : ""}` : "?";
     } else {
         const revealedSet   = Array.isArray(revealedDealerIndices) ? new Set(revealedDealerIndices) : new Set(dealerHand.map((_, idx) => idx));
         const extraCount    = Math.max(0, dealerHand.length - 7);
+        const dealerSig     = `F|${dealerHand.map((c, idx) => revealedSet.has(idx) ? `${c.slotId}:${c.key || ""}:${c.level || 0}` : "?").join(",")}`;
 
-        const renderIdxCard = (c, idx) => renderSynergyCardHTML(revealedSet.has(idx) ? c : null, {
-            hidden      : !revealedSet.has(idx),
-            isDealer    : true
-        });
+        if (dealerSig !== casinoSynLastDealerSig) {
+            const renderIdxCard = (c, idx) => renderSynergyCardHTML(revealedSet.has(idx) ? c : null, {
+                hidden      : !revealedSet.has(idx),
+                isDealer    : true
+            });
 
-        const extraRowHtml      = extraCount > 0 ? `<div class="dw-extra-row">${dealerHand.slice(0, extraCount).map((c, idx) => renderIdxCard(c, idx)).join("")}</div>` : "";
-        const baseRowHtml       = `<div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5 items-center">${dealerHand.slice(extraCount).map((c, i) => renderIdxCard(c, extraCount + i)).join("")}</div>`;
-        dealerWrap.innerHTML    = extraRowHtml + baseRowHtml;
+            const extraRowHtml      = extraCount > 0 ? `<div class="dw-extra-row">${dealerHand.slice(0, extraCount).map((c, idx) => renderIdxCard(c, idx)).join("")}</div>` : "";
+            const baseRowHtml       = `<div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5 items-center">${dealerHand.slice(extraCount).map((c, i) => renderIdxCard(c, extraCount + i)).join("")}</div>`;
+            dealerWrap.innerHTML    = extraRowHtml + baseRowHtml;
+            casinoSynLastDealerSig  = dealerSig;
+        }
 
         if (revealing || revealedSet.size < dealerHand.length) {
             const revealedEntries   = dealerHand.filter((_, idx) => revealedSet.has(idx));
@@ -879,11 +934,26 @@ function renderSynergyUI() {
         } else dealerScoreEl    .textContent = `${Number(dealerSynergy || 0).toLocaleString()}${dealerPoker ? ` (${dealerPoker})` : ""}`;
     }
 
-    playerWrap.innerHTML = playerHand.map(c => renderSynergyCardHTML(c, {
-        selectable  : isActive && !casinoBusy,
-        selected    : isActive && casinoSynSelectedKey === c.slotId,
-        isDealer    : false
-    })).join("");
+    const canSelectPlayer   = isActive && !casinoBusy;
+    const playerSig         = `${canSelectPlayer ? 1 : 0}|${playerHand.map(c => `${c.slotId}:${c.key || ""}:${c.key ? (inventory?.[c.key] || 1) : 0}:${c.key && lockedCards?.has(c.key) ? 1 : 0}`).join(",")}`;
+
+    if (playerSig !== casinoSynLastPlayerSig) {
+        playerWrap.innerHTML = playerHand.map(c => renderSynergyCardHTML(c, {
+            selectable  : canSelectPlayer,
+            selected    : isActive && casinoSynSelectedKey === c.slotId,
+            isDealer    : false
+        })).join("");
+
+        casinoSynLastPlayerSig = playerSig;
+    } else if (canSelectPlayer) {
+        playerWrap.querySelectorAll("[data-syn-hand-slot]").forEach(btn => {
+            const sel = isActive && casinoSynSelectedKey === btn.getAttribute("data-syn-hand-slot");
+
+            btn.classList.toggle("ring-2",              sel);
+            btn.classList.toggle("ring-indigo-500",     sel);
+            btn.classList.toggle("-translate-y-0.5",    sel);
+        });
+    }
 
     synScoreEl.textContent = `${playerSynergy.toLocaleString()}${playerPoker ? ` (${playerPoker})` : ""}`;
     swapCostEl.textContent = `${totalSwapCost.toLocaleString()}`;
@@ -927,7 +997,10 @@ function renderSynergyUI() {
     }
 }
 
-function buildGuestAdaptiveHouseDeck(cleanPlayerDeck, playerLevels) {
+function getGuestDeckWarIndex() {
+    const pool = characterPool || [];
+    if (casinoSynDeckIndex && casinoSynDeckIndex.poolRef === pool && casinoSynDeckIndex.poolLen === pool.length) return casinoSynDeckIndex;
+
     const allSlots  = [];
     const bySlot    = new Map();
 
@@ -943,7 +1016,7 @@ function buildGuestAdaptiveHouseDeck(cleanPlayerDeck, playerLevels) {
     const studioFreq    = new Map();
     const eraFreq       = new Map();
 
-    for (const c of (characterPool || [])) {
+    for (const c of pool) {
         const slotId = `${c.deckSuit || "Spades"}:${c.deckRank || "2"}`;
 
         if  (bySlot.has(slotId))            bySlot      .get(slotId).push(c);
@@ -952,6 +1025,16 @@ function buildGuestAdaptiveHouseDeck(cleanPlayerDeck, playerLevels) {
         const era = getCharacterEraKey(c);
         if (era) eraFreq.set(era, (eraFreq.get(era) || 0) + 1);
     }
+
+    const topStudios    = Array.from(studioFreq .entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
+    const topEras       = Array.from(eraFreq    .entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]);
+
+    casinoSynDeckIndex = {poolRef: pool, poolLen: pool.length, allSlots, bySlot, topStudios, topEras};
+    return casinoSynDeckIndex;
+}
+
+function buildGuestAdaptiveHouseDeck(cleanPlayerDeck, playerLevels) {
+    const {allSlots, bySlot, topStudios, topEras} = getGuestDeckWarIndex();
 
     const playerDeckEntries = allSlots.map(slotId => ({
         slotId,
@@ -962,8 +1045,6 @@ function buildGuestAdaptiveHouseDeck(cleanPlayerDeck, playerLevels) {
     const playerTotalSyn    = computeDeckWarCardSynergy(playerDeckEntries, 56, 1.0);
     const norm              = Math.max(0, Math.min(1, (playerTotalSyn - 5200) / 19500));
     const pCurate           = norm;
-    const topStudios        = Array.from(studioFreq .entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
-    const topEras           = Array.from(eraFreq    .entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]);
     const targetStudio      = topStudios    [Math.floor(Math.random() * Math.max(1, topStudios  .length))] || null;
     const targetEra         = topEras       [Math.floor(Math.random() * Math.max(1, topEras     .length))] || null;
     const houseDeck         = {};
@@ -1037,20 +1118,23 @@ function handleGuestSynergy(subAction, bet = 10) {
             level   : playerLevels  [slotId] || 0
         }));
 
-        const slotSwapCounts = Array(7).fill(0);
+        const slotSwapCounts    = Array(7).fill(0);
+        const hiddenCount       = Math.max             (0,              dealerHand.length - 7);
+        const playerEval        = evaluateDeckWarHand  (playerHand,     7);
+        const dealerVisHand     = dealerHand.slice     (hiddenCount);
+        const dealerVisEval     = evaluateDeckWarHand  (dealerVisHand,  7);
 
         casinoSynGuestState = {
-            bet             : fakeBet,
-            playerDeck      : cleanDeck,
+            bet                     : fakeBet,
+            playerDeck              : cleanDeck,
             playerLevels, playerHand, playerShoe, dealerHand, slotSwapCounts,
-            totalSwapCost   : 0
+            totalSwapCost           : 0,
+            dealerVisHand,
+            dealerVisibleSynergy    : dealerVisEval.score,
+            dealerVisiblePoker      : dealerVisEval.pokerLabel
         };
 
-        casinoSynSelectedKey    = null;
-        const hiddenCount       = Math.max              (0,             dealerHand.length - 7);
-        const playerEval        = evaluateDeckWarHand   (playerHand,    7);
-        const dealerVisHand     = dealerHand.slice      (hiddenCount);
-        const dealerVisEval     = evaluateDeckWarHand   (dealerVisHand, 7);
+        casinoSynSelectedKey = null;
 
         return {
             status                  : "ACTIVE",
@@ -1095,10 +1179,10 @@ function handleGuestSynergy(subAction, bet = 10) {
         casinoSynGuestState.totalSwapCost           +=  cost;
         casinoSynSelectedKey                        =   nextSlotId;
 
-        const hiddenCount   = Math.max                              (0,                                 casinoSynGuestState.dealerHand.length - 7);
-        const playerEval    = evaluateDeckWarHand                   (casinoSynGuestState.playerHand,    7);
-        const dealerVisHand = casinoSynGuestState.dealerHand.slice  (hiddenCount);
-        const dealerVisEval = evaluateDeckWarHand                   (dealerVisHand,                     7);
+        const hiddenCount   = Math.max(0, casinoSynGuestState.dealerHand.length - 7);
+        const playerEval    = evaluateDeckWarHand(casinoSynGuestState.playerHand, 7);
+        const dealerVisHand = casinoSynGuestState.dealerVisHand || casinoSynGuestState.dealerHand.slice(hiddenCount);
+        const dealerVisEval = typeof casinoSynGuestState.dealerVisibleSynergy === "number" ? {score: casinoSynGuestState.dealerVisibleSynergy, pokerLabel: casinoSynGuestState.dealerVisiblePoker || ""} : evaluateDeckWarHand(dealerVisHand, 7);
 
         return {
             status                  : "ACTIVE",
@@ -1299,20 +1383,63 @@ function ensureRouletteWheelBuilt() {
     casinoRlWheelBuilt  = true;
 }
 
-function setRouletteWheelPose(wheelDeg, ballDeg, ballTopPx) {
-    const wheelEl   = document.getElementById("rl-wheel");
-    const armEl     = document.getElementById("rl-ball-arm");
-    const ballEl    = document.getElementById("rl-ball");
+let casinoRlDomCache    = null;
+let casinoRlLastBallTop = null;
 
-    if (wheelEl)    wheelEl.style.transform = `rotate(${wheelDeg}deg)`;
-    if (armEl)      armEl.style.transform   = `rotate(${ballDeg}deg)`;
-    if (ballEl)     ballEl.style.top        = `${ballTopPx}px`;
+function getRouletteDom() {
+    if (casinoRlDomCache && casinoRlDomCache.wheelEl) return casinoRlDomCache;
+
+    casinoRlDomCache = {
+        wheelEl     : document.getElementById("rl-wheel"),
+        armEl       : document.getElementById("rl-ball-arm"),
+        ballEl      : document.getElementById("rl-ball"),
+        colorBtns   : Array.from(document.querySelectorAll(".rl-color-btn")),
+        numberBtns  : Array.from(document.querySelectorAll(".rl-number-btn"))
+    };
+
+    return casinoRlDomCache;
+}
+
+function setRouletteWheelPose(wheelDeg, ballDeg, ballTopPx, dom = null) {
+    const {wheelEl, armEl, ballEl} = dom || getRouletteDom();
+
+    if (wheelEl)    wheelEl .style.transform = `rotate(${wheelDeg}deg)`;
+    if (armEl)      armEl   .style.transform = `rotate(${ballDeg}deg)`;
+
+    if (ballEl && ballTopPx !== casinoRlLastBallTop) {
+        ballEl.style.transform  = `translate3d(-50%, ${ballTopPx}px, 0) translateY(-50%)`;
+        casinoRlLastBallTop     = ballTopPx;
+    }
+}
+
+function startRouletteFreeSpin() {
+    cancelAnimationFrame(casinoRlAnimRafId);
+
+    const dom       = getRouletteDom();
+    const container = dom.wheelEl?.parentElement;
+    const size      = container ? container.offsetWidth : 288;
+    const trackTop  = Math.round(size * 0.045);
+    let lastTime    = performance.now();
+
+    const step = (now) => {
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        casinoRlWheelAngle  = (casinoRlWheelAngle + 420 * dt) % 360;
+        casinoRlBallAngle   = (casinoRlBallAngle  - 760 * dt) % 360;
+
+        setRouletteWheelPose(casinoRlWheelAngle, casinoRlBallAngle, trackTop, dom);
+        casinoRlAnimRafId = requestAnimationFrame(step);
+    };
+
+    casinoRlAnimRafId = requestAnimationFrame(step);
 }
 
 function animateRouletteSpin(targetPocket) {
     cancelAnimationFrame(casinoRlAnimRafId);
 
-    const container         = document.getElementById("rl-wheel")?.parentElement;
+    const dom               = getRouletteDom();
+    const container         = dom.wheelEl?.parentElement;
     const size              = container ? container.offsetWidth : 288;
     const trackTop          = Math.round(size * 0.045);
     const pocketTop         = Math.round(size * 0.195);
@@ -1321,18 +1448,18 @@ function animateRouletteSpin(targetPocket) {
     const pocketOffsetDeg   = pocketIdx * sliceDeg;
     const startWheel        = casinoRlWheelAngle;
     const startBall         = casinoRlBallAngle;
-    const endWheel          = startWheel + 1440 + Math.random() * 360;
+    const endWheel          = startWheel + 1080 + Math.random() * 360;
     const normalizedWheel   = ((endWheel % 360) + 360) % 360;
     const finalPocketAngle  = (normalizedWheel + pocketOffsetDeg) % 360;
-    const baseTargetBall    = startBall - 2160;
+    const baseTargetBall    = startBall - 1800;
     const currentMod        = ((baseTargetBall % 360) + 360) % 360;
 
     let delta = finalPocketAngle - currentMod;
     if (delta > 0) delta -= 360;
 
     const endBall       = baseTargetBall + delta;
-    const duration      = 3400;
-    const dropStart     = 0.52;
+    const duration      = 5000;
+    const dropStart     = 0.50;
     const settleStart   = 0.78;
     const startTime     = performance.now();
 
@@ -1366,14 +1493,14 @@ function animateRouletteSpin(targetPocket) {
                 curTop  = pocketTop;
             }
 
-            setRouletteWheelPose(curWheel, curBall, curTop);
+            setRouletteWheelPose(curWheel, curBall, curTop, dom);
 
             if (t < 1) casinoRlAnimRafId = requestAnimationFrame(step);
             else {
                 casinoRlWheelAngle  = ((endWheel % 360) + 360) % 360;
                 casinoRlBallAngle   = (casinoRlWheelAngle + pocketOffsetDeg) % 360;
 
-                setRouletteWheelPose    (casinoRlWheelAngle, casinoRlBallAngle, pocketTop);
+                setRouletteWheelPose    (casinoRlWheelAngle, casinoRlBallAngle, pocketTop, dom);
                 resolve                 ();
             }
         };
@@ -1399,6 +1526,7 @@ function ensureRouletteNumberGridBuilt() {
 
     grid.innerHTML      = buttons.join("");
     casinoRlGridBuilt   = true;
+    casinoRlDomCache    = null;
 }
 
 function renderRouletteUI() {
@@ -1424,19 +1552,21 @@ function renderRouletteUI() {
         if (String(clamped) !== betInput.value) betInput.value = clamped;
     }
 
-    document.querySelectorAll(".rl-color-btn").forEach(btn => {
+    const {colorBtns, numberBtns} = getRouletteDom();
+
+    for (const btn of colorBtns) {
         const isSelected    = casinoRlSelectedBet.type === "COLOR" && btn.dataset.rlColor === casinoRlSelectedBet.value;
         btn.disabled        = casinoBusy;
 
         btn.classList.toggle("opacity-55", !isSelected);
-    });
+    }
 
-    document.querySelectorAll(".rl-number-btn").forEach(btn => {
+    for (const btn of numberBtns) {
         const isSelected    = casinoRlSelectedBet.type === "NUMBER" && Number(btn.dataset.rlNumber) === casinoRlSelectedBet.value;
         btn.disabled        = casinoBusy;
 
         btn.classList.toggle("opacity-55", !isSelected);
-    });
+    }
 
     const colorStyles = {
         RED     : "bg-[#e11d48] text-white",
@@ -1529,6 +1659,8 @@ async function runRouletteSpin() {
                 won
             };
         } else {
+            startRouletteFreeSpin();
+
             const payload   = casinoRlSelectedBet.type === "NUMBER" ? {action: "CASINO_ROULETTE", bet, number: casinoRlSelectedBet.value} : {action: "CASINO_ROULETTE", bet, color: casinoRlSelectedBet.value};
             const res       = await sendGachaAction(payload);
 
@@ -1538,7 +1670,10 @@ async function runRouletteSpin() {
         if (spinResult) {
             await animateRouletteSpin(spinResult.pocket);
             casinoRlLastSpin = spinResult;
-        } else casinoRlLastSpin = null;
+        } else {
+            cancelAnimationFrame(casinoRlAnimRafId);
+            casinoRlLastSpin = null;
+        }
     } finally {
         casinoBusy = false;
         renderRouletteUI();
@@ -1799,26 +1934,178 @@ function calcFxPortfolioState(run, secIdx) {
     };
 }
 
-function renderForexChart(candles, entryPrice, liqPrice, _) {
+let casinoFxChartPool   = null;
+let casinoFxDomCache    = null;
+
+function getForexDom() {
+    if (casinoFxDomCache && casinoFxDomCache.betInput) return casinoFxDomCache;
+
+    casinoFxDomCache = {
+        betInput        : document.getElementById("fx-bet-input"),
+        closeBtn        : document.getElementById("fx-close-btn"),
+        longBtn         : document.getElementById("fx-long-btn"),
+        shortBtn        : document.getElementById("fx-short-btn"),
+        overlay         : document.getElementById("fx-chart-overlay"),
+        banner          : document.getElementById("fx-status-banner"),
+        pairTitle       : document.getElementById("fx-pair-title"),
+        pairDesc        : document.getElementById("fx-pair-desc"),
+        currentPrice    : document.getElementById("fx-current-price"),
+        timerLabel      : document.getElementById("fx-timer-label"),
+        equityLabel     : document.getElementById("fx-equity-label"),
+        swapLabel       : document.getElementById("fx-swap-label"),
+        liqPrice        : document.getElementById("fx-liq-price"),
+        posCount        : document.getElementById("fx-pos-count"),
+        pairBtns        : Array.from(document.querySelectorAll(".fx-pair-btn")),
+        levBtns         : Array.from(document.querySelectorAll(".fx-lev-btn"))
+    };
+
+    return casinoFxDomCache;
+}
+
+function ensureFxChartPool() {
     const svg = document.getElementById("fx-chart-svg");
-    if (!svg) return;
+
+    if (!svg)                                               return null;
+    if (casinoFxChartPool && casinoFxChartPool.svg === svg) return casinoFxChartPool;
+
+    const SVG_NS    = "http://www.w3.org/2000/svg";
+    const W         = 600;
+    const H         = 240;
+    const slotW     = W / 60;
+    const bodyW     = Math.max(4, slotW * 0.62);
+    const frag      = document.createDocumentFragment();
+    const gridLines = [];
+
+    for (let g = 1; g <= 3; g++) {
+        const line  = document.createElementNS(SVG_NS, "line");
+        const gy    = ((H / 4) * g).toFixed(1);
+
+        line.setAttribute("x1",             "0");
+        line.setAttribute("y1",             gy);
+        line.setAttribute("x2",             String(W));
+        line.setAttribute("y2",             gy);
+        line.setAttribute("stroke",         "#1e293b");
+        line.setAttribute("stroke-width",   "1");
+        line.setAttribute("display",        "none");
+
+        frag.appendChild    (line);
+        gridLines.push      (line);
+    }
+
+    const entryLine = document.createElementNS(SVG_NS, "line");
+
+    entryLine.setAttribute("x1",                "0");
+    entryLine.setAttribute("x2",                String(W));
+    entryLine.setAttribute("stroke",            "#facc15");
+    entryLine.setAttribute("stroke-width",      "1.2");
+    entryLine.setAttribute("stroke-dasharray",  "4 3");
+    entryLine.setAttribute("display",           "none");
+
+    frag.appendChild(entryLine);
+    const liqLine = document.createElementNS(SVG_NS, "line");
+
+    liqLine.setAttribute("x1",                  "0");
+    liqLine.setAttribute("x2",                  String(W));
+    liqLine.setAttribute("stroke",              "#f43f5e");
+    liqLine.setAttribute("stroke-width",        "1.2");
+    liqLine.setAttribute("stroke-dasharray",    "2 2");
+    liqLine.setAttribute("display",             "none");
+
+    frag.appendChild(liqLine);
+
+    const wicks     = [];
+    const bodies    = [];
+    const bodyWStr  = bodyW.toFixed(2);
+
+    for (let i = 0; i < 60; i++) {
+        const cx    = (i + 0.5) * slotW;
+        const cxStr = cx.toFixed(2);
+        const rxStr = (cx - bodyW / 2).toFixed(2);
+        const wick  = document.createElementNS(SVG_NS, "line");
+
+        wick.setAttribute("x1",             cxStr);
+        wick.setAttribute("x2",             cxStr);
+        wick.setAttribute("stroke-width",   "1.2");
+        wick.setAttribute("display",        "none");
+
+        const body = document.createElementNS(SVG_NS, "rect");
+
+        body.setAttribute("x",              rxStr);
+        body.setAttribute("width",          bodyWStr);
+        body.setAttribute("display",        "none");
+
+        frag.appendChild(wick);
+        frag.appendChild(body);
+
+        wicks   .push(wick);
+        bodies  .push(body);
+    }
+
+    svg.innerHTML = "";
+    svg.appendChild(frag);
+
+    casinoFxChartPool = {svg, gridLines, entryLine, liqLine, wicks, bodies, lastVisibleCount: 0};
+    return casinoFxChartPool;
+}
+
+function renderForexChart(candles, entryPrice, liqPrice, secIdx = null) {
+    const pool = ensureFxChartPool();
+    if (!pool) return;
+
+    const {gridLines, entryLine, liqLine, wicks, bodies} = pool;
 
     if (!candles || candles.length === 0) {
-        svg.innerHTML = "";
+        for (let g = 0; g < gridLines.length; g++) gridLines[g].setAttribute("display", "none");
+
+        entryLine   .setAttribute("display", "none");
+        liqLine     .setAttribute("display", "none");
+
+        for (let i = 0; i < pool.lastVisibleCount; i++) {
+            wicks   [i].setAttribute("display", "none");
+            bodies  [i].setAttribute("display", "none");
+        }
+
+        pool.lastVisibleCount = 0;
         return;
     }
 
-    let minP = Infinity;
-    let maxP = -Infinity;
+    const useLiveSec    = typeof secIdx === "number";
+    const clampedSec    = useLiveSec ? Math.min(299, Math.max(0, secIdx)) : 0;
+    const candleIdx     = useLiveSec ? Math.floor(clampedSec / 5) : candles.length - 1;
+    const subIdx        = useLiveSec ? clampedSec % 5 : 4;
+    const count         = Math.min(60, candleIdx + 1);
+    const curCandle     = candles[candleIdx];
+    const subTick       = useLiveSec ? (curCandle.ticks?.[subIdx] || curCandle) : curCandle;
+    let liveHigh        = curCandle.open;
+    let liveLow         = curCandle.open;
 
-    for (const c of candles) {
-        if (c.low   < minP) minP = c.low;
-        if (c.high  > maxP) maxP = c.high;
+    if (useLiveSec) {
+        for (let s = 0; s <= subIdx; s++) {
+            const pt = curCandle.ticks?.[s] || curCandle;
+
+            if (pt.high > liveHigh) liveHigh    = pt.high;
+            if (pt.low  < liveLow)  liveLow     = pt.low;
+        }
+    } else {
+        liveHigh    = curCandle.high;
+        liveLow     = curCandle.low;
+    }
+
+    const liveClose = subTick.close;
+    let minP        = Infinity;
+    let maxP        = -Infinity;
+
+    for (let i = 0; i < count; i++) {
+        const lo = i === candleIdx ? liveLow    : candles[i].low;
+        const hi = i === candleIdx ? liveHigh   : candles[i].high;
+
+        if (lo < minP) minP = lo;
+        if (hi > maxP) maxP = hi;
     }
 
     if (entryPrice != null) {
-        minP = Math.min(minP, entryPrice);
-        maxP = Math.max(maxP, entryPrice);
+        if (entryPrice < minP) minP = entryPrice;
+        if (entryPrice > maxP) maxP = entryPrice;
     }
 
     const pad = (maxP - minP) * 0.12 || maxP * 0.002;
@@ -1826,76 +2113,107 @@ function renderForexChart(candles, entryPrice, liqPrice, _) {
     minP -= pad;
     maxP += pad;
 
-    const W     = 600;
-    const H     = 240;
-    const toY   = (p) => (H - ((p - minP) / (maxP - minP)) * H).toFixed(2);
-    const slotW = W / 60;
-    const bodyW = Math.max(4, slotW * 0.62);
-    const parts = [];
+    const H         = 240;
+    const invSpan   = H / (maxP - minP);
+    const toYNum    = (p) => H - (p - minP) * invSpan;
 
-    for (let g = 1; g <= 3; g++) {
-        const gy = ((H / 4) * g).toFixed(1);
-        parts.push(`<line x1="0" y1="${gy}" x2="${W}" y2="${gy}" stroke="#1e293b" stroke-width="1"/>`);
-    }
+    for (let g = 0; g < gridLines.length; g++) gridLines[g].removeAttribute("display");
 
     if (entryPrice != null) {
-        const ey = toY(entryPrice);
-        parts.push(`<line x1="0" y1="${ey}" x2="${W}" y2="${ey}" stroke="#facc15" stroke-width="1.2" stroke-dasharray="4 3"/>`);
-    }
+        const ey = toYNum(entryPrice).toFixed(2);
+
+        entryLine.setAttribute      ("y1",      ey);
+        entryLine.setAttribute      ("y2",      ey);
+        entryLine.removeAttribute   ("display");
+    } else entryLine.setAttribute   ("display", "none");
 
     if (liqPrice != null && liqPrice >= minP && liqPrice <= maxP) {
-        const ly = toY(liqPrice);
-        parts.push(`<line x1="0" y1="${ly}" x2="${W}" y2="${ly}" stroke="#f43f5e" stroke-width="1.2" stroke-dasharray="2 2"/>`);
+        const ly = toYNum(liqPrice).toFixed(2);
+
+        liqLine.setAttribute    ("y1",      ly);
+        liqLine.setAttribute    ("y2",      ly);
+        liqLine.removeAttribute ("display");
+    } else liqLine.setAttribute ("display", "none");
+
+    for (let i = 0; i < count; i++) {
+        const isLast    = i === candleIdx;
+        const c         = candles[i];
+        const open      = c.open;
+        const high      = isLast ? liveHigh  : c.high;
+        const low       = isLast ? liveLow   : c.low;
+        const close     = isLast ? liveClose : c.close;
+        const color     = close >= open ? "#3b82f6" : "#ef4444";
+        const yHigh     = toYNum(high);
+        const yLow      = toYNum(low);
+        const yTop      = toYNum(open > close ? open : close);
+        const yBot      = toYNum(open < close ? open : close);
+        const bodyH     = Math.max(1.5, yBot - yTop);
+        const wick      = wicks[i];
+
+        wick.setAttribute       ("y1",      yHigh   .toFixed(2));
+        wick.setAttribute       ("y2",      yLow    .toFixed(2));
+        wick.setAttribute       ("stroke",  color);
+        wick.removeAttribute    ("display");
+
+        const body = bodies[i];
+
+        body.setAttribute       ("y",       yTop    .toFixed(2));
+        body.setAttribute       ("height",  bodyH   .toFixed(2));
+        body.setAttribute       ("fill",    color);
+        body.removeAttribute    ("display");
     }
 
-    candles.forEach((c, i) => {
-        const isPos = c.close >= c.open;
-        const color = isPos ? "#3b82f6" : "#ef4444";
-        const cx    = (i + 0.5) * slotW;
-        const yHigh = toY(c.high);
-        const yLow  = toY(c.low);
-        const yTop  = toY(Math.max(c.open, c.close));
-        const yBot  = toY(Math.min(c.open, c.close));
-        const bodyH = Math.max(1.5, Number(yBot) - Number(yTop));
+    for (let i = count; i < pool.lastVisibleCount; i++) {
+        wicks   [i].setAttribute("display", "none");
+        bodies  [i].setAttribute("display", "none");
+    }
 
-        parts.push(
-            `<line x1="${cx.toFixed(2)}" y1="${yHigh}" x2="${cx.toFixed(2)}" y2="${yLow}" stroke="${color}" stroke-width="1.2"/>`,
-            `<rect x="${(cx - bodyW / 2).toFixed(2)}" y="${yTop}" width="${bodyW.toFixed(2)}" height="${bodyH.toFixed(2)}" fill="${color}"/>`
-        );
-    });
+    pool.lastVisibleCount = count;
+}
 
-    svg.innerHTML = parts.join("");
+function renderForexTick() {
+    if (!casinoFxRun) return;
+
+    const dom           = getForexDom();
+    const meta          = FX_PAIR_META[casinoFxPair] || FX_PAIR_META["USD/JPY"];
+    const remainingSec  = Math.max(0, 299 - casinoFxRun.sec);
+    const mm            = String(Math.floor(remainingSec / 60)).padStart(2, "0");
+    const ss            = String(remainingSec % 60).padStart(2, "0");
+
+    dom.currentPrice    .textContent = casinoFxRun.currentPrice.toFixed(meta.decimals);
+    dom.timerLabel      .textContent = `${mm}:${ss}`;
+    dom.equityLabel     .textContent = `★ ${casinoFxRun.equity.toLocaleString()}`;
+    dom.swapLabel       .textContent = `★ ${casinoFxRun.swapTotal >= 0 ? "+" : ""}${casinoFxRun.swapTotal}`;
+    dom.liqPrice        .textContent = casinoFxRun.liqPrice ? casinoFxRun.liqPrice.toFixed(meta.decimals) : "0";
+    dom.posCount        .textContent = String(casinoFxRun.positions.length);
+
+    renderForexChart(casinoFxRun.candles, casinoFxRun.entryPrice, casinoFxRun.liqPrice, casinoFxRun.sec);
 }
 
 function renderForexUI() {
+    const dom           = getForexDom();
     const meta          = FX_PAIR_META[casinoFxPair] || FX_PAIR_META["USD/JPY"];
     const isGuest       = !currentUser;
     const isRunning     = Boolean(casinoFxRun && !casinoFxRun.done);
-    const betInput      = document.getElementById("fx-bet-input");
-    const closeBtn      = document.getElementById("fx-close-btn");
-    const longBtn       = document.getElementById("fx-long-btn");
-    const shortBtn      = document.getElementById("fx-short-btn");
-    const overlay       = document.getElementById("fx-chart-overlay");
-    const banner        = document.getElementById("fx-status-banner");
     const activeSide    = isRunning ? casinoFxRun.positions[0]?.side : null;
 
-    if (!betInput) return;
-    betInput.disabled = casinoBusy;
+    if (!dom.betInput) return;
+    dom.betInput.disabled = casinoBusy;
 
     const remFx = getRemainingDailyCasinoBet("FX");
 
-    longBtn     .disabled = casinoBusy || !databaseReady || (!isGuest && (stars < 1 || remFx < 1)) || activeSide === "SHORT";
-    shortBtn    .disabled = casinoBusy || !databaseReady || (!isGuest && (stars < 1 || remFx < 1)) || activeSide === "LONG";
+    dom.longBtn .disabled = casinoBusy || !databaseReady || (!isGuest && (stars < 1 || remFx < 1)) || activeSide === "SHORT";
+    dom.shortBtn.disabled = casinoBusy || !databaseReady || (!isGuest && (stars < 1 || remFx < 1)) || activeSide === "LONG";
 
     if (isGuest) {
-        const clamped = Math.min(1000, Math.max(1, Math.floor(Number(betInput.value) || 10)));
-        if (String(clamped) !== betInput.value) betInput.value = clamped;
+        const clamped = Math.min(1000, Math.max(1, Math.floor(Number(dom.betInput.value) || 10)));
+        if (String(clamped) !== dom.betInput.value) dom.betInput.value = clamped;
     }
 
-    closeBtn.classList.toggle("hidden", !isRunning);
-    closeBtn.disabled = casinoBusy || !isRunning;
+    dom.closeBtn.classList.toggle("hidden", !isRunning);
+    dom.closeBtn.disabled = casinoBusy || !isRunning;
 
-    document.querySelectorAll(".fx-pair-btn").forEach(btn => {
+    for (const btn of dom.pairBtns) {
         const active = btn.dataset.fxPair === casinoFxPair;
         btn.disabled = casinoBusy || isRunning;
 
@@ -1903,9 +2221,9 @@ function renderForexUI() {
             ? "border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
             : "border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-700 dark:text-slate-300 opacity-75 hover:opacity-100"
         }`;
-    });
+    }
 
-    document.querySelectorAll(".fx-lev-btn").forEach(btn => {
+    for (const btn of dom.levBtns) {
         const active = Number(btn.dataset.fxLev) === casinoFxLeverage;
         btn.disabled = casinoBusy;
 
@@ -1913,57 +2231,44 @@ function renderForexUI() {
             ? "border-indigo-500 bg-indigo-600 text-white"
             : "border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
         }`;
-    });
+    }
 
-    document.getElementById("fx-pair-title")    .textContent = casinoFxPair;
-    document.getElementById("fx-pair-desc")     .textContent = meta.desc;
+    dom.pairTitle   .textContent = casinoFxPair;
+    dom.pairDesc    .textContent = meta.desc;
 
     if (!casinoFxRun) {
-        document.getElementById("fx-current-price") .textContent = "0";
-        document.getElementById("fx-timer-label")   .textContent = "05:00";
-        document.getElementById("fx-equity-label")  .textContent = "0";
-        document.getElementById("fx-swap-label")    .textContent = "★ 0";
-        document.getElementById("fx-liq-price")     .textContent = "0";
-        document.getElementById("fx-pos-count")     .textContent = "0";
+        dom.currentPrice    .textContent = "0";
+        dom.timerLabel      .textContent = "05:00";
+        dom.equityLabel     .textContent = "0";
+        dom.swapLabel       .textContent = "★ 0";
+        dom.liqPrice        .textContent = "0";
+        dom.posCount        .textContent = "0";
 
-        overlay?.   classList.remove    ("hidden");
-        banner?.    classList.add       ("hidden");
+        dom.overlay?.   classList.remove    ("hidden");
+        dom.banner?.    classList.add       ("hidden");
 
-        renderForexChart([], null, null, "LONG");
+        renderForexChart([], null, null, null);
         return;
     }
 
-    overlay?.classList.add("hidden");
+    dom.overlay?.classList.add("hidden");
+    renderForexTick();
 
-    const shownCandles  = getVisibleFxCandles(casinoFxRun.candles, casinoFxRun.sec);
-    const remainingSec  = Math.max(0, 299 - casinoFxRun.sec);
-    const mm            = String(Math.floor(remainingSec / 60)).padStart(2, "0");
-    const ss            = String(remainingSec % 60).padStart(2, "0");
-
-    document.getElementById("fx-current-price") .textContent = casinoFxRun.currentPrice.toFixed(meta.decimals);
-    document.getElementById("fx-timer-label")   .textContent = `${mm}:${ss}`;
-    document.getElementById("fx-equity-label")  .textContent = `★ ${casinoFxRun.equity.toLocaleString()}`;
-    document.getElementById("fx-swap-label")    .textContent = `★ ${casinoFxRun.swapTotal >= 0 ? "+" : ""}${casinoFxRun.swapTotal}`;
-    document.getElementById("fx-liq-price")     .textContent = casinoFxRun.liqPrice ? casinoFxRun.liqPrice.toFixed(meta.decimals) : "0";
-    document.getElementById("fx-pos-count")     .textContent = String(casinoFxRun.positions.length);
-
-    renderForexChart(shownCandles, casinoFxRun.entryPrice, casinoFxRun.liqPrice, "LONG");
-
-    if (!casinoFxRun.done) banner?.classList.add("hidden");
-    else if (banner) {
+    if (!casinoFxRun.done) dom.banner?.classList.add("hidden");
+    else if (dom.banner) {
         const profit    = casinoFxRun.payout - casinoFxRun.totalMargin;
         const winCls    = "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
         const lossCls   = "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
 
         if (casinoFxRun.liquidated) {
-            banner.textContent  = `Margin Call: Lost ★ ${casinoFxRun.totalMargin.toLocaleString()}`;
-            banner.className    = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${lossCls}`;
+            dom.banner.textContent  = `Margin Call: Lost ★ ${casinoFxRun.totalMargin.toLocaleString()}`;
+            dom.banner.className    = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${lossCls}`;
         } else if (profit >= 0) {
-            banner.textContent  = `Closed: Won ★ ${profit.toLocaleString()}`;
-            banner.className    = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${winCls}`;
+            dom.banner.textContent  = `Closed: Won ★ ${profit.toLocaleString()}`;
+            dom.banner.className    = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${winCls}`;
         } else {
-            banner.textContent  = `Closed: Lost ★ ${Math.abs(profit).toLocaleString()}`;
-            banner.className    = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${lossCls}`;
+            dom.banner.textContent  = `Closed: Lost ★ ${Math.abs(profit).toLocaleString()}`;
+            dom.banner.className    = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${lossCls}`;
         }
     }
 }
@@ -2032,7 +2337,7 @@ function startFxSecondLoop() {
         casinoFxRun.liqPrice        = state.weightedLiq;
 
         if (state.liquidated || state.takeProfitHit) settleForexPosition(nextSec);
-        else renderForexUI();
+        else renderForexTick();
     }, 1000);
 }
 

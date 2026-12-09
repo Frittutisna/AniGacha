@@ -638,14 +638,11 @@ serve(async (req) => {
             }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         }
 
-        const [gameData, { data: existing, error: loadError }] = await Promise.all([
-            getGameData(),
+        const isLightCasinoAction = action === "CASINO_BLACKJACK" || action === "CASINO_ROULETTE" || action === "CASINO_FX";
 
-            adminClient
-                .from("player_saves")
-                .select("save_data, save_version")
-                .eq("user_id", userId)
-                .maybeSingle()
+        const [gameData, { data: existing, error: loadError }] = await Promise.all([
+            isLightCasinoAction ? Promise.resolve(null) : getGameData(),
+            adminClient.from("player_saves").select("save_data, save_version").eq("user_id", userId).maybeSingle()
         ]);
 
         if (loadError) throw new Error("Failed to load player save");
@@ -690,7 +687,9 @@ serve(async (req) => {
         if (!Array.isArray(save.linkedAnilistHistory))                                  save.linkedAnilistHistory   = [];
         if (!save.fiftyFifty || typeof save.fiftyFifty !== "object")                    save.fiftyFifty             = {STANDARD: null, HOF: null, LIST: null, THEMED: {}};
 
-        const dailyBanners = getDailyThemedBanners(gameData);
+        const dailyBanners = isLightCasinoAction
+            ? {jstDate: getJSTDateString(), activeCategories: [], activeEntries: {}}
+            : getDailyThemedBanners(gameData);
 
         if (!save.fiftyFifty.THEMED || typeof save.fiftyFifty.THEMED !== "object" || Array.isArray(save.fiftyFifty.THEMED)) save.fiftyFifty.THEMED = {};
         for (const [category, selection] of Object.entries(save.fiftyFifty.THEMED)) if (!THEMED_KEYS.includes(category) || !selection || selection.date !== dailyBanners.jstDate) delete save.fiftyFifty.THEMED[category];
@@ -1103,12 +1102,10 @@ serve(async (req) => {
                 if (conflictResponse) return conflictResponse;
 
                 return new Response(JSON.stringify({
-                    save,
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
                     game: {
-                        status,
-                        bet,
-                        payout,
-                        playerCards,
+                        status, bet, payout, playerCards,
                         dealerCards : status === "ACTIVE" ? [dealerCards[0], null]          : dealerCards,
                         playerScore,
                         dealerScore : status === "ACTIVE" ? evalBjHand([dealerCards[0]])    : dealerScore
@@ -1131,7 +1128,8 @@ serve(async (req) => {
                     if (conflictResponse) return conflictResponse;
 
                     return new Response(JSON.stringify({
-                        save,
+                        stars           : save.stars,
+                        casinoDailyBet  : save.casinoDailyBet,
                         game: {
                             status      : "BUST",
                             bet         : bj.bet,
@@ -1148,7 +1146,8 @@ serve(async (req) => {
                 if (conflictResponse) return conflictResponse;
 
                 return new Response(JSON.stringify({
-                    save,
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
                     game: {
                         status      : "ACTIVE",
                         bet         : bj.bet,
@@ -1188,7 +1187,8 @@ serve(async (req) => {
                 if (conflictResponse) return conflictResponse;
 
                 return new Response(JSON.stringify({
-                    save,
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
                     game: {
                         status,
                         bet         : bj.bet,
@@ -1231,7 +1231,8 @@ serve(async (req) => {
             if (conflictResponse) return conflictResponse;
 
             return new Response(JSON.stringify({
-                save,
+                stars           : save.stars,
+                casinoDailyBet  : save.casinoDailyBet,
                 spin: {
                     pocket,
                     resultColor,
@@ -1425,29 +1426,43 @@ serve(async (req) => {
                 let swapTotal       = 0;
                 let finalEquity     = fxSession.totalMargin;
 
+                const prePos = fxSession.positions.map(pos => {
+                    const dir       = pos.side === "LONG" ? 1 : -1;
+                    const notional  = pos.bet * pos.leverage;
+
+                    return {
+                        bet         : pos.bet,
+                        openSec     : pos.openSec,
+                        entryPrice  : pos.entryPrice,
+                        dir,
+                        notionalDir : notional * dir,
+                        invEntry    : 1 / pos.entryPrice,
+                        swapPerSec  : (swapScaled ? notional : pos.bet) * (dir === 1 ? fxSession.swapLong : fxSession.swapShort)
+                    };
+                });
+
                 for (let s = 0; s <= limit; s++) {
                     const c             = fxSession.candles[Math.floor(s / 5)];
                     const tk            = c.ticks?.[s % 5] || c;
-                    const closeP        = tk.close ?? c.close;
+                    const closeP        = tk.close      ?? c.close;
+                    const tkLow         = tk.tickLow    ?? closeP;
+                    const tkHigh        = tk.tickHigh   ?? closeP;
+                    const elapsed       = s + 1;
                     let activeMargin    = 0;
                     let closePnlSum     = 0;
                     let worstPnlSum     = 0;
                     let swapSum         = 0;
 
-                    for (const pos of fxSession.positions) {
+                    for (let i = 0; i < prePos.length; i++) {
+                        const pos = prePos[i];
                         if (pos.openSec > s) continue;
 
-                        const dir       = pos.side === "LONG" ? 1 : -1;
-                        const swapRate  = pos.side === "LONG" ? fxSession.swapLong : fxSession.swapShort;
-                        const worstP    = dir === 1 ? (tk.tickLow ?? closeP) : (tk.tickHigh ?? closeP);
-                        const closeMove = ((closeP - pos.entryPrice) / pos.entryPrice) * dir;
-                        const worstMove = ((worstP - pos.entryPrice) / pos.entryPrice) * dir;
-                        const swapBase  = swapScaled ? pos.bet * pos.leverage : pos.bet;
+                        const worstP = pos.dir === 1 ? tkLow : tkHigh;
 
                         activeMargin    += pos.bet;
-                        closePnlSum     += pos.bet  * pos.leverage  * closeMove;
-                        worstPnlSum     += pos.bet  * pos.leverage  * worstMove;
-                        swapSum         += swapBase * swapRate      * Math.max(0, (s + 1) - pos.openSec);
+                        closePnlSum     += pos.notionalDir  * (closeP   - pos.entryPrice) * pos.invEntry;
+                        worstPnlSum     += pos.notionalDir  * (worstP   - pos.entryPrice) * pos.invEntry;
+                        swapSum         += pos.swapPerSec   * (elapsed  - pos.openSec);
                     }
 
                     if (activeMargin <= 0) continue;
@@ -1527,8 +1542,9 @@ serve(async (req) => {
                 if (conflictResponse) return conflictResponse;
 
                 return new Response(JSON.stringify({
-                    save,
-                    session: save.fxSession
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
+                    session         : save.fxSession
                 }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
@@ -1574,8 +1590,12 @@ serve(async (req) => {
                 if (conflictResponse) return conflictResponse;
 
                 return new Response(JSON.stringify({
-                    save,
-                    session: fxSession
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
+                    session         : {
+                        positions   : fxSession.positions,
+                        totalMargin : fxSession.totalMargin
+                    }
                 }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
@@ -1596,11 +1616,15 @@ serve(async (req) => {
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                return new Response(JSON.stringify({save, result: {
-                    liquidated  : res.liquidated,
-                    swapTotal   : res.swapTotal,
-                    payout      : res.payout
-                }}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+                return new Response(JSON.stringify({
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
+                    result          : {
+                        liquidated  : res.liquidated,
+                        swapTotal   : res.swapTotal,
+                        payout      : res.payout
+                    }
+                }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
             throw new Error("Invalid Forex action");
@@ -1672,13 +1696,14 @@ serve(async (req) => {
                 return diff !== 0 ? diff : (DW_SUIT_ORDER[sb] || 0) - (DW_SUIT_ORDER[sa] || 0);
             });
 
+            const DW_SUIT_IDX = {Spades: 0, Hearts: 1, Diamonds: 2, Clubs: 3};
+
             const evaluateBestPokerHand = (slotIds) => {
                 let jokers          = 0;
                 const rankCounts    = new Int8Array(15);
                 const suitCounts    = new Int8Array(4);
                 const suitRanks     = [0, 0, 0, 0];
                 let allRanksMask    = 0;
-                const suitIdxMap    = {Spades: 0, Hearts: 1, Diamonds: 2, Clubs: 3};
 
                 for (const slotId of (slotIds || [])) {
                     if (!slotId) continue;
@@ -1690,7 +1715,7 @@ serve(async (req) => {
                     }
 
                     const rn = DW_RANK_NUM  [rank];
-                    const si = suitIdxMap   [suit];
+                    const si = DW_SUIT_IDX  [suit];
 
                     if (!rn || si == null) continue;
 
@@ -1835,7 +1860,9 @@ serve(async (req) => {
                 return copy;
             };
 
-            const buildAdaptiveHouseDeck = (playerDeck, playerLevels) => {
+            const getDeckWarIndex = () => {
+                if (gameData.deckWarIndex) return gameData.deckWarIndex;
+
                 const allSlots  = [];
                 const bySlot    = new Map();
 
@@ -1861,6 +1888,16 @@ serve(async (req) => {
                     if (era) eraFreq.set(era, (eraFreq.get(era) || 0) + 1);
                 }
 
+                const topStudios    = Array.from(studioFreq .entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
+                const topEras       = Array.from(eraFreq    .entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]);
+
+                gameData.deckWarIndex = {allSlots, bySlot, topStudios, topEras};
+                return gameData.deckWarIndex;
+            };
+
+            const buildAdaptiveHouseDeck = (playerDeck, playerLevels) => {
+                const {allSlots, bySlot, topStudios, topEras} = getDeckWarIndex();
+
                 const playerDeckEntries = allSlots.map(slotId => ({
                     slotId,
                     key     : playerDeck    [slotId] || null,
@@ -1870,8 +1907,6 @@ serve(async (req) => {
                 const playerTotalSyn    = evalCardSynergy(playerDeckEntries, 56, 1.0);
                 const norm              = Math.max(0, Math.min(1, (playerTotalSyn - 5200) / 19500));
                 const pCurate           = norm;
-                const topStudios        = Array.from(studioFreq .entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
-                const topEras           = Array.from(eraFreq    .entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]);
                 const targetStudio      = topStudios    [Math.floor(Math.random() * Math.max(1, topStudios  .length))] || null;
                 const targetEra         = topEras       [Math.floor(Math.random() * Math.max(1, topEras     .length))] || null;
                 const houseDeck         = {};
@@ -1955,24 +1990,25 @@ serve(async (req) => {
                 }));
 
                 const slotSwapCounts = Array(7).fill(0);
+                const hiddenCount    = Math.max         (0,             dealerHand.length - 7);
+                const playerEval     = evalDeckWarHand  (playerHand,    7);
+                const dealerVisHand  = dealerHand.slice (hiddenCount);
+                const dealerVisEval  = evalDeckWarHand  (dealerVisHand, 7);
 
                 save.synergySession = {
-                    version         : 2,
+                    version                 : 2,
                     bet, playerDeck, playerLevels, playerHand, playerShoe, dealerHand, slotSwapCounts,
-                    totalSwapCost   : 0
+                    totalSwapCost           : 0,
+                    dealerVisibleSynergy    : dealerVisEval.score,
+                    dealerVisiblePoker      : dealerVisEval.pokerLabel
                 };
 
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                const safeSave      = {...save, synergySession: null};
-                const hiddenCount   = Math.max          (0,             dealerHand.length - 7);
-                const playerEval    = evalDeckWarHand   (playerHand,    7);
-                const dealerVisHand = dealerHand.slice  (hiddenCount);
-                const dealerVisEval = evalDeckWarHand   (dealerVisHand, 7);
-
                 return new Response(JSON.stringify({
-                    save: safeSave,
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
                     game: {
                         status                  : "ACTIVE",
                         bet,
@@ -2024,14 +2060,14 @@ serve(async (req) => {
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                const safeSave      = {...save, synergySession: null};
                 const hiddenCount   = Math.max              (0,                 syn.dealerHand.length - 7);
                 const playerEval    = evalDeckWarHand       (syn.playerHand,    7);
                 const dealerVisHand = syn.dealerHand.slice  (hiddenCount);
-                const dealerVisEval = evalDeckWarHand       (dealerVisHand,     7);
+                const dealerVisEval = typeof syn.dealerVisibleSynergy === "number" ? {score: syn.dealerVisibleSynergy, pokerLabel: syn.dealerVisiblePoker || ""} : evalDeckWarHand(dealerVisHand, 7);
 
                 return new Response(JSON.stringify({
-                    save: safeSave,
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
                     game: {
                         status                  : "ACTIVE",
                         bet                     : syn.bet,
@@ -2093,7 +2129,11 @@ serve(async (req) => {
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                return new Response(JSON.stringify({save, game: finalState}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+                return new Response(JSON.stringify({
+                    stars           : save.stars,
+                    casinoDailyBet  : save.casinoDailyBet,
+                    game            : finalState
+                }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
             throw new Error("Invalid Deck War action");

@@ -311,14 +311,21 @@ async function sendGachaAction(payload) {
         }
 
         if (data.save) applySaveState(data.save);
-        else if (data.tabiDaily || data.tabiWeekly) {
+        else {
             if (typeof data.stars === "number") {
                 stars = data.stars;
                 updateStarsUI();
             }
 
-            if (typeof tabiApplyState === "function" && payload.action !== "TABI_ANSWER") tabiApplyState(data, false);
-        } else if (data.dailyBanners) applyDailyBanners(data.dailyBanners);
+            if (data.casinoDailyBet && typeof data.casinoDailyBet === "object") {
+                casinoDailyBet = {...data.casinoDailyBet};
+                if (data.casinoDailyBet.date) activeDailyJstDate = data.casinoDailyBet.date;
+            }
+
+            if (data.tabiDaily || data.tabiWeekly) {
+                if (typeof tabiApplyState === "function" && payload.action !== "TABI_ANSWER") tabiApplyState(data, false);
+            } else if (data.dailyBanners) applyDailyBanners(data.dailyBanners);
+        }
 
         return data;
     } finally {if (!isBackgroundSync) {

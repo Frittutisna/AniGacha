@@ -672,10 +672,12 @@ function switchHeaderPage(targetPage) {
             else if (stars > 0                              && synInput && Number(synInput.value) > stars)  synInput    .value = stars;
         }
 
-        renderBlackjackUI   ();
-        renderRouletteUI    ();
-        renderForexUI       ();
-        renderSynergyUI     ();
+        const activeCasinoGame = document.getElementById("casino-game-select")?.value || "BLACKJACK";
+
+        if      (activeCasinoGame === "BLACKJACK")  renderBlackjackUI   ();
+        else if (activeCasinoGame === "ROULETTE")   renderRouletteUI    ();
+        else if (activeCasinoGame === "FX")         renderForexUI       ();
+        else if (activeCasinoGame === "SYNERGY")    renderSynergyUI     ();
     } else if (targetPage === "TABI" && typeof tabiOnPageOpen === "function") tabiOnPageOpen();
 
     window.scrollTo({top: 0, behavior: "instant"});
