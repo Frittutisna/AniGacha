@@ -193,6 +193,34 @@ function renderPlayerSearchMessage(msg) {
     playerSearchResults.innerHTML = `<div class="py-4 text-center text-xs text-slate-500 dark:text-slate-400">${escapeHTML(msg)}</div>`;
 }
 
+const PLAYER_SEARCH_ACTIVE_CLASSES      = ["bg-indigo-600/15",      "dark:bg-indigo-500/20",    "border-indigo-500/40"];
+const PLAYER_SEARCH_INACTIVE_CLASSES    = ["border-transparent",    "hover:bg-slate-100",       "dark:hover:bg-slate-800"];
+
+function updatePlayerSearchHighlight(nextIdx) {
+    if (!playerSearchResults) return;
+
+    if (playerSearchActiveIdx >= 0) {
+        const prevBtn = playerSearchResults.querySelector(`[data-player-idx="${playerSearchActiveIdx}"]`);
+
+        if (prevBtn) {
+            prevBtn.classList.remove    (...PLAYER_SEARCH_ACTIVE_CLASSES);
+            prevBtn.classList.add       (...PLAYER_SEARCH_INACTIVE_CLASSES);
+        }
+    }
+
+    playerSearchActiveIdx = nextIdx;
+
+    if (playerSearchActiveIdx >= 0) {
+        const nextBtn = playerSearchResults.querySelector(`[data-player-idx="${playerSearchActiveIdx}"]`);
+
+        if (nextBtn) {
+            nextBtn.classList.remove    (...PLAYER_SEARCH_INACTIVE_CLASSES);
+            nextBtn.classList.add       (...PLAYER_SEARCH_ACTIVE_CLASSES);
+            nextBtn.scrollIntoView      ({block: "nearest"});
+        }
+    }
+}
+
 function renderPlayerSearchList() {
     if (!playerSearchResults) return;
 
@@ -207,15 +235,15 @@ function renderPlayerSearchList() {
         const frameClass    = `w-8 h-8 rounded-lg overflow-hidden ${getRarityBgClass(photo?.tier)} ${getRarityBorderClass(photo?.tier)} flex items-center justify-center shrink-0`;
 
         const avatarHtml = char && char.imageUrl
-            ? `<img src="${escapeHTML(char.imageUrl)}" alt="${escapeHTML(p.displayName)}" style="${escapeHTML(buildPhotoTransformStyle(photo))}" class="w-full h-full object-cover object-top pointer-events-none" />`
+            ? `<img src="${escapeHTML(char.imageUrl)}" alt="${escapeHTML(p.displayName)}" loading="lazy" decoding="async" style="${escapeHTML(buildPhotoTransformStyle(photo))}" class="w-full h-full object-cover object-top pointer-events-none" />`
             : `<span class="text-[10px] font-bold text-slate-500 dark:text-slate-400">?</span>`;
 
-        const activeCls     = idx === playerSearchActiveIdx ? "bg-indigo-600/15 dark:bg-indigo-500/20 border-indigo-500/40" : "border-transparent hover:bg-slate-100 dark:hover:bg-slate-800";
+        const activeCls     = idx === playerSearchActiveIdx ? PLAYER_SEARCH_ACTIVE_CLASSES.join(" ") : PLAYER_SEARCH_INACTIVE_CLASSES.join(" ");
         const anilistHtml   = p.anilistUsername ? `<div class="text-[11px] text-[#02A9FF] truncate leading-tight">AniList: ${escapeHTML(p.anilistUsername)}</div>` : "";
 
         return `
             <button type="button" data-player-idx="${idx}"
-                class="w-full p-1.5 rounded-lg border flex items-center gap-2.5 text-left transition ${activeCls}">
+                class="w-full p-1.5 rounded-lg border flex items-center gap-2.5 text-left transition-colors ${activeCls}">
                 <span class="${frameClass}">${avatarHtml}</span>
                 <span class="min-w-0 flex-1">
                     <div class="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">${escapeHTML(p.displayName)}</div>
@@ -242,7 +270,7 @@ async function runPlayerSearch(query) {
     }
 
     playerSearchItems       = data.players;
-    playerSearchActiveIdx   = playerSearchItems.length > 0 ? 0 : -1;
+    playerSearchActiveIdx   = -1;
 
     renderPlayerSearchList();
 }
@@ -281,10 +309,7 @@ playerSearchInput?.addEventListener("keydown", async (e) => {
         if (!playerSearchItems.length) return;
         e.preventDefault();
 
-        playerSearchActiveIdx = (playerSearchActiveIdx + 1) % playerSearchItems.length;
-        renderPlayerSearchList();
-        playerSearchResults?.querySelector(`[data-player-idx="${playerSearchActiveIdx}"]`)?.scrollIntoView({block: "nearest"});
-
+        updatePlayerSearchHighlight((playerSearchActiveIdx + 1) % playerSearchItems.length);
         return;
     }
 
@@ -292,10 +317,7 @@ playerSearchInput?.addEventListener("keydown", async (e) => {
         if (!playerSearchItems.length) return;
         e.preventDefault();
 
-        playerSearchActiveIdx = (playerSearchActiveIdx - 1 + playerSearchItems.length) % playerSearchItems.length;
-        renderPlayerSearchList();
-        playerSearchResults?.querySelector(`[data-player-idx="${playerSearchActiveIdx}"]`)?.scrollIntoView({block: "nearest"});
-
+        updatePlayerSearchHighlight(playerSearchActiveIdx <= 0 ? playerSearchItems.length - 1 : playerSearchActiveIdx - 1);
         return;
     }
 
