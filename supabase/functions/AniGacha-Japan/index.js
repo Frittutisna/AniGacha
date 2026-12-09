@@ -1431,9 +1431,53 @@ serve(async (req) => {
 
             throw new Error("Invalid Forex action");
         } else if (action === "CASINO_SYNERGY") {
-            const SWAP_STEP     = 5;
-            const TIER_RANK     = {SSR: 9,      SR: 8,  S: 7,   A: 6,   B: 5, C: 4, D: 3, E: 2, F: 1};
-            const RARITY_PTS    = {SSR: 128,    SR: 64, S: 32,  A: 16,  B: 8, C: 4, D: 3, E: 2, F: 1};
+            const SWAP_STEP         = 5;
+            const HOUSE_EXTRA_CARDS = 1;
+            const DW_SUITS          = ["Spades", "Hearts", "Diamonds", "Clubs"];
+            const DW_RANKS          = ["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
+            const DW_RANK_ORDER     = Object.fromEntries(DW_RANKS.map((r, i) => [r, 14 - i]));
+            const DW_SUIT_ORDER     = {Clubs: 0, Diamonds: 1, Hearts: 2, Spades: 3};
+            const DW_RANK_NUM       = {"2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, J: 11, Q: 12, K: 13, A: 14};
+            const RARITY_PTS        = {SSR: 128, SR: 64, S: 32, A: 16, B: 8, C: 4, D: 3, E: 2, F: 1};
+            const ROYAL_MASK        = (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
+
+            const POKER_HAND_META = {
+                FIVE_OF_A_KIND  : {pts: 500, label: "Five of a Kind"},
+                ROYAL_FLUSH     : {pts: 400, label: "Royal Flush"},
+                STRAIGHT_FLUSH  : {pts: 250, label: "Straight Flush"},
+                FOUR_OF_A_KIND  : {pts: 200, label: "Four of a Kind"},
+                FULL_HOUSE      : {pts: 125, label: "Full House"},
+                FLUSH           : {pts: 100, label: "Flush"},
+                STRAIGHT        : {pts: 75,  label: "Straight"},
+                THREE_OF_A_KIND : {pts: 50,  label: "Three of a Kind"},
+                TWO_PAIR        : {pts: 30,  label: "Two Pair"},
+                ONE_PAIR        : {pts: 15,  label: "One Pair"},
+                HIGH_CARD       : {pts: 0,   label: "High Card"}
+            };
+
+            const STRAIGHT_WINDOW_MASKS = [
+                [14, 2,  3,  4,  5],
+                [2,  3,  4,  5,  6],
+                [3,  4,  5,  6,  7],
+                [4,  5,  6,  7,  8],
+                [5,  6,  7,  8,  9],
+                [6,  7,  8,  9,  10],
+                [7,  8,  9,  10, 11],
+                [8,  9,  10, 11, 12],
+                [9,  10, 11, 12, 13],
+                [10, 11, 12, 13, 14]
+            ].map(w => w.reduce((m, r) => m | (1 << r), 0));
+
+            const popcnt = (x) => {
+                let c = 0;
+
+                while (x) {
+                    x &= x - 1;
+                    c++;
+                }
+
+                return c;
+            };
 
             const getCardLevel = (count) => count >= 6 ? 3 : count >= 3 ? 2 : count === 2 ? 1 : 0;
 
@@ -1446,24 +1490,83 @@ serve(async (req) => {
                 return `${start}-${start + 4}`;
             };
 
-            const sortByRarity = (keys, levelMap = null) => [...keys].sort((a, b) => {
-                const ta = TIER_RANK[gameData.charMap.get(a)?.tier] || 0;
-                const tb = TIER_RANK[gameData.charMap.get(b)?.tier] || 0;
+            const sortSlotsByRank = (slots) => [...slots].sort((a, b) => {
+                const [sa, ra]  = a.split(":");
+                const [sb, rb]  = b.split(":");
+                const diff      = (DW_RANK_ORDER[ra] || 0) - (DW_RANK_ORDER[rb] || 0);
 
-                if (tb !== ta) return tb - ta;
-
-                const la = levelMap ? (levelMap[a] ?? 0) : getCardLevel(save.inventory[a] || 1);
-                const lb = levelMap ? (levelMap[b] ?? 0) : getCardLevel(save.inventory[b] || 1);
-
-                return lb - la;
+                return diff !== 0 ? diff : (DW_SUIT_ORDER[sa] || 0) - (DW_SUIT_ORDER[sb] || 0);
             });
 
-            const evalSynergyHand = (keys, levelMap = null, maxSlots = 7) => {
-                const chars = (keys || []).map(k => gameData.charMap.get(k)).filter(Boolean).slice(0, maxSlots);
-                if (!chars.length) return 0;
+            const evaluateBestPokerHand = (slotIds) => {
+                let jokers          = 0;
+                const rankCounts    = new Int8Array(15);
+                const suitCounts    = new Int8Array(4);
+                const suitRanks     = [0, 0, 0, 0];
+                let allRanksMask    = 0;
+                const suitIdxMap    = {Spades: 0, Hearts: 1, Diamonds: 2, Clubs: 3};
 
-                const filled        = chars.length;
-                const completionPts = filled * 8 + (filled === maxSlots ? 64 : 0);
+                for (const slotId of (slotIds || [])) {
+                    if (!slotId) continue;
+                    const [suit, rank] = slotId.split(":");
+
+                    if (rank === "R") {
+                        jokers++;
+                        continue;
+                    }
+
+                    const rn = DW_RANK_NUM  [rank];
+                    const si = suitIdxMap   [suit];
+
+                    if (!rn || si == null) continue;
+
+                    rankCounts[rn]++;
+                    suitCounts[si]++;
+
+                    suitRanks[si]   |= (1 << rn);
+                    allRanksMask    |= (1 << rn);
+                }
+
+                let maxRankCount = 0;
+                for (let r = 2; r <= 14; r++) if (rankCounts[r] > maxRankCount) maxRankCount = rankCounts[r];
+
+                if (maxRankCount + jokers >= 5) return "FIVE_OF_A_KIND";
+
+                for (let s = 0; s < 4; s++)                                         if (popcnt(suitRanks[s] & ROYAL_MASK)   + jokers >= 5) return "ROYAL_FLUSH";
+                for (let s = 0; s < 4; s++) for (const wm of STRAIGHT_WINDOW_MASKS) if (popcnt(suitRanks[s] & wm)           + jokers >= 5) return "STRAIGHT_FLUSH";
+
+                if (maxRankCount + jokers >= 4) return "FOUR_OF_A_KIND";
+
+                for (let r1 = 2; r1 <= 14; r1++) {
+                    const n1 = Math.max(0, 3 - rankCounts[r1]);
+
+                    if  (n1 > jokers)                                                                                   continue;
+                    for (let r2 = 2; r2 <= 14; r2++) if (r1 !== r2 && n1 + Math.max(0, 2 - rankCounts[r2]) <= jokers)   return "FULL_HOUSE";
+                }
+
+                for (let s = 0; s < 4; s++)             if (suitCounts[s]               + jokers >= 5) return "FLUSH";
+                for (const wm of STRAIGHT_WINDOW_MASKS) if (popcnt(allRanksMask & wm)   + jokers >= 5) return "STRAIGHT";
+
+                if (maxRankCount + jokers >= 3) return "THREE_OF_A_KIND";
+
+                for (let r1 = 2; r1 <= 14; r1++) {
+                    const n1 = Math.max(0, 2 - rankCounts[r1]);
+
+                    if  (n1 > jokers)                                                                           continue;
+                    for (let r2 = r1 + 1; r2 <= 14; r2++) if (n1 + Math.max(0, 2 - rankCounts[r2]) <= jokers)   return "TWO_PAIR";
+                }
+
+                if (maxRankCount + jokers >= 2) return "ONE_PAIR";
+                return "HIGH_CARD";
+            };
+
+            const evalCardSynergy = (entries, maxSlots, powerScale = 0.5) => {
+                const filledEntries = (entries || []).filter(e => e?.key && gameData.charMap.has(e.key));
+                const filled        = filledEntries.length;
+
+                if (filled === 0) return 0;
+
+                const completionPts = filled * 2 + (filled === maxSlots ? 16 : 0);
                 let powerPts        = 0;
 
                 const franchiseCounts   = new Map();
@@ -1473,11 +1576,12 @@ serve(async (req) => {
                 const genreCounts       = new Map();
                 const tagCounts         = new Map();
 
-                for (const c of chars) {
+                for (const entry of filledEntries) {
+                    const c         = gameData.charMap.get(entry.key);
                     const tierPts   = RARITY_PTS[c.tier] || 1;
-                    const level     = levelMap ? (levelMap[c.uniqueKey] ?? 0) : getCardLevel(save.inventory[c.uniqueKey] || 1);
+                    const level     = Math.max(0, Math.min(3, Number(entry.level) || 0));
 
-                    powerPts += tierPts + level * 4;
+                    powerPts += Math.round((tierPts + level * 4) * powerScale);
 
                     if (c.rootAnimeId)  franchiseCounts .set(c.rootAnimeId, (franchiseCounts    .get(c.rootAnimeId) || 0) + 1);
                     if (c.source)       sourceCounts    .set(c.source,      (sourceCounts       .get(c.source)      || 0) + 1);
@@ -1491,7 +1595,7 @@ serve(async (req) => {
                 }
 
                 const calcPairSum = (countMap, weight, maxItems = Infinity) => {
-                    const counts    = Array.from(countMap.values()).filter (cnt => cnt >= 2).sort((a, b) => b - a).slice(0, maxItems);
+                    const counts    = Array.from(countMap.values()).filter(cnt => cnt >= 2).sort((a, b) => b - a).slice(0, maxItems);
                     let pts         = 0;
 
                     for (const cnt of counts) pts += ((cnt * (cnt - 1)) / 2) * weight;
@@ -1499,17 +1603,52 @@ serve(async (req) => {
                 };
 
                 return (
-                    completionPts + powerPts +
-                    calcPairSum(franchiseCounts,    64)     +
-                    calcPairSum(studioCounts,       32)     +
+                    completionPts + powerPts                +
+                    calcPairSum(franchiseCounts,    16)     +
+                    calcPairSum(studioCounts,       8)      +
+                    calcPairSum(eraCounts,          4)      +
+                    calcPairSum(genreCounts,        2, 3)   +
                     calcPairSum(sourceCounts,       1)      +
-                    calcPairSum(eraCounts,          16)     +
-                    calcPairSum(genreCounts,        8, 3)   +
                     calcPairSum(tagCounts,          1, 3)
                 );
             };
 
-            const ownedKeys = Object.entries(save.inventory || {}).filter(([k, cnt]) => cnt > 0 && gameData.charMap.has(k)).map(([k]) => k);
+            const evalDeckWarHand = (entries, maxSlots) => {
+                const slotIds   = (entries || []).map(e => e.slotId);
+                const cardSyn   = evalCardSynergy(entries, maxSlots, 0.5);
+                const pokerKey  = evaluateBestPokerHand(slotIds);
+                const pokerMeta = POKER_HAND_META[pokerKey] || POKER_HAND_META.HIGH_CARD;
+
+                return {
+                    score       : cardSyn + pokerMeta.pts,
+                    cardSynergy : cardSyn,
+                    pokerKey,
+                    pokerLabel  : pokerMeta.label,
+                    pokerPts    : pokerMeta.pts
+                };
+            };
+
+            const getSanitizedServerDeck = () => {
+                const clean     = {};
+                const usedKeys  = new Set();
+
+                for (const suit of DW_SUITS) {
+                    for (const rank of DW_RANKS) {
+                        const slotId    = `${suit}:${rank}`;
+                        const key       = save.deck?.[slotId];
+
+                        if (!key || usedKeys.has(key) || !(save.inventory?.[key] > 0)) continue;
+
+                        const c = gameData.charMap.get(key);
+                        if (!c || c.deckSuit !== suit || c.deckRank !== rank) continue;
+
+                        usedKeys.add(key);
+                        clean[slotId] = key;
+                    }
+                }
+
+                return clean;
+            };
 
             const shuffle = (arr) => {
                 const copy = [...arr];
@@ -1522,10 +1661,82 @@ serve(async (req) => {
                 return copy;
             };
 
+            const buildAdaptiveHouseDeck = (playerDeck, playerLevels) => {
+                const allSlots  = [];
+                const bySlot    = new Map();
+
+                for (const s of DW_SUITS) {
+                    for (const r of DW_RANKS) {
+                        const slotId = `${s}:${r}`;
+
+                        allSlots.push   (slotId);
+                        bySlot.set      (slotId, []);
+                    }
+                }
+
+                const studioFreq    = new Map();
+                const eraFreq       = new Map();
+
+                for (const c of gameData.charMap.values()) {
+                    const slotId = `${c.deckSuit || "Spades"}:${c.deckRank || "2"}`;
+
+                    if  (bySlot.has(slotId))            bySlot      .get(slotId).push(c);
+                    for (const s of c.studios || [])    studioFreq  .set(s, (studioFreq.get(s) || 0) + 1);
+
+                    const era = getEraKey(c.animeYear);
+                    if (era) eraFreq.set(era, (eraFreq.get(era) || 0) + 1);
+                }
+
+                const playerDeckEntries = allSlots.map(slotId => ({
+                    slotId,
+                    key     : playerDeck    [slotId] || null,
+                    level   : playerLevels  [slotId] || 0
+                }));
+
+                const playerTotalSyn    = evalCardSynergy(playerDeckEntries, 56, 1.0);
+                const norm              = Math.max(0, Math.min(1, (playerTotalSyn - 5200) / 19500));
+                const pCurate           = norm;
+                const topStudios        = Array.from(studioFreq .entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
+                const topEras           = Array.from(eraFreq    .entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]);
+                const targetStudio      = topStudios    [Math.floor(Math.random() * Math.max(1, topStudios  .length))] || null;
+                const targetEra         = topEras       [Math.floor(Math.random() * Math.max(1, topEras     .length))] || null;
+                const houseDeck         = {};
+
+                for (const slotId of allSlots) {
+                    const pool = bySlot.get(slotId);
+                    if (!pool || !pool.length) continue;
+
+                    if (Math.random() >= pCurate) {
+                        houseDeck[slotId] = pool[Math.floor(Math.random() * pool.length)].uniqueKey;
+                        continue;
+                    }
+
+                    let best    = pool[0];
+                    let bestVal = -1;
+                    const step  = pool.length > 120 ? Math.floor(pool.length / 120) : 1;
+
+                    for (let i = 0; i < pool.length; i += step) {
+                        const c = pool[i];
+                        let val = (RARITY_PTS[c.tier] || 1) * (0.4 + norm * 0.6);
+
+                        if (targetStudio    && (c.studios || []).includes(targetStudio))    val += 55;
+                        if (targetEra       && getEraKey(c.animeYear) === targetEra)        val += 20;
+
+                        if (val > bestVal) {
+                            bestVal = val;
+                            best    = c;
+                        }
+                    }
+
+                    houseDeck[slotId] = best.uniqueKey;
+                }
+
+                return {allSlots, houseDeck};
+            };
+
             const subAction = String(body.subAction || "");
 
             if (subAction === "START") {
-                if (ownedKeys.length < 56) throw new Error("You must have at least 56 cards in your collection to play Synergy");
                 const bet               = Math.floor(Number(body.bet));
                 const remainingDaily    = DAILY_CASINO_BET_LIMIT - save.casinoDailyBet.SYNERGY;
 
@@ -1536,57 +1747,40 @@ serve(async (req) => {
                 save.stars                  -= bet;
                 save.casinoDailyBet.SYNERGY += bet;
 
-                const globalKeys    = gameData.charList.map(([key]) => key);
-                const playerHand    = sortByRarity(shuffle(ownedKeys).slice(0, 7));
-                const byTier        = new Map();
+                const playerDeck    = getSanitizedServerDeck();
+                const playerLevels  = {};
 
-                for (const [key, tier] of gameData.charList) {
-                    if (!byTier.has(tier)) byTier.set(tier, []);
-                    byTier.get(tier).push(key);
-                }
-
-                const pickedDealer  = [];
-                const usedDealer    = new Set();
-                const dealerLevels  = {};
-
-                for (const pKey of playerHand) {
-                    const pChar         = gameData.charMap.get(pKey);
-                    const tier          = pChar?.tier || "F";
-                    const mirroredLevel = getCardLevel(save.inventory[pKey] || 1);
-                    const candidates    = shuffle(byTier.get(tier) || globalKeys);
-                    const chosen        = candidates.find(k => !usedDealer.has(k)) || candidates[0];
-
-                    if (chosen) {
-                        pickedDealer    .push   (chosen);
-                        usedDealer      .add    (chosen);
-
-                        dealerLevels[chosen] = mirroredLevel;
+                for (const s of DW_SUITS) {
+                    for (const r of DW_RANKS) {
+                        const slotId            = `${s}:${r}`;
+                        const key               = playerDeck[slotId];
+                        playerLevels[slotId]    = key ? getCardLevel(save.inventory?.[key] || 1) : 0;
                     }
                 }
 
-                const maxPlayerRank = Math.max(...playerHand.map    (k => TIER_RANK     [gameData.charMap.get(k)?.tier] || 1));
-                const eligiblePool  = globalKeys.filter             (k => (TIER_RANK    [gameData.charMap.get(k)?.tier] || 1) <= maxPlayerRank);
+                const {allSlots, houseDeck} = buildAdaptiveHouseDeck(playerDeck, playerLevels);
 
-                for (const k of shuffle(eligiblePool)) {
-                    if (pickedDealer.length >= 14) break;
+                const pShoe         = shuffle(allSlots);
+                const playerSlots   = sortSlotsByRank(pShoe.slice(0, 7));
+                const playerShoe    = pShoe.slice(7);
+                const hShoe         = shuffle(allSlots);
+                const dealerSlots   = sortSlotsByRank(hShoe.slice(0, 7 + HOUSE_EXTRA_CARDS));
 
-                    if (!usedDealer.has(k)) {
-                        pickedDealer    .push   (k);
-                        usedDealer      .add    (k);
+                const playerHand = playerSlots.map(slotId => ({
+                    slotId,
+                    key     : playerDeck    [slotId] || null,
+                    level   : playerLevels  [slotId] || 0
+                }));
 
-                        dealerLevels[k] = 0;
-                    }
-                }
-
-                const dealerHand        = sortByRarity(pickedDealer.slice(0, 14), dealerLevels);
-                const dealerPoolSize    = globalKeys.length;
+                const dealerHand = dealerSlots.map(slotId => ({
+                    slotId,
+                    key     : houseDeck     [slotId] || null,
+                    level   : playerLevels  [slotId] || 0
+                }));
 
                 save.synergySession = {
-                    bet,
-                    playerHand,
-                    dealerHand,
-                    dealerLevels,
-                    dealerPoolSize,
+                    version         : 2,
+                    bet, playerDeck, playerLevels, playerHand, playerShoe, dealerHand,
                     swapCount       : 0,
                     totalSwapCost   : 0
                 };
@@ -1594,45 +1788,57 @@ serve(async (req) => {
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                const playerSynergy = evalSynergyHand(playerHand);
+                const safeSave      = {...save, synergySession: null};
+                const playerEval    = evalDeckWarHand   (playerHand,    7);
+                const dealerVisHand = dealerHand.slice  (0,             7);
+                const dealerVisEval = evalDeckWarHand   (dealerVisHand, 7);
 
                 return new Response(JSON.stringify({
-                    save,
+                    save: safeSave,
                     game: {
-                        status              : "ACTIVE",
+                        status                  : "ACTIVE",
                         bet,
-                        payout              : 0,
+                        payout                  : 0,
                         playerHand,
-                        dealerHand          : [],
-                        dealerPoolSize,
-                        playerSynergy,
-                        swapCount           : 0,
-                        totalSwapCost       : 0,
-                        playerNetSynergy    : playerSynergy,
-                        dealerSynergy       : null
+                        dealerVisibleHand       : dealerVisHand,
+                        dealerHiddenCount       : dealerHand    .length - 7,
+                        dealerVisibleSynergy    : dealerVisEval .score,
+                        dealerVisiblePoker      : dealerVisEval .pokerLabel,
+                        playerSynergy           : playerEval    .score,
+                        playerPoker             : playerEval    .pokerLabel,
+                        swapCount               : 0,
+                        totalSwapCost           : 0,
+                        playerNetSynergy        : playerEval    .score,
+                        remainingShoe           : playerShoe    .length,
+                        dealerSynergy           : null,
+                        dealerPoker             : null
                     }
                 }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
             const syn = save.synergySession;
-            if (!syn || !Array.isArray(syn.playerHand) || !Array.isArray(syn.dealerHand)) throw new Error("No active Synergy session");
+            if (!syn || syn.version !== 2 || !Array.isArray(syn.playerHand) || !Array.isArray(syn.dealerHand)) throw new Error("No active Deck War session");
 
             if (subAction === "SWAP") {
-                const removeKey = String(body.removeKey || "");
+                const removeSlot    = String(body.removeSlot || "");
+                const idx           = syn.playerHand.findIndex(c => c.slotId === removeSlot);
 
-                const idx = syn.playerHand.indexOf(removeKey);
-                if (idx === -1) throw new Error("Card is not in your current hand");
+                if (idx === -1)                                                 throw new Error("Card is not in your current hand");
+                if (!Array.isArray(syn.playerShoe) || !syn.playerShoe.length)   throw new Error("No cards remaining in your deck to swap in");
 
-                const inHandSet = new Set(syn.playerHand);
-                const pool      = ownedKeys.filter(k => !inHandSet.has(k));
+                const nextSlotId = syn.playerShoe.shift();
 
-                if (!pool.length) throw new Error("No other owned cards available to swap in");
+                const nextEntry  = {
+                    slotId  : nextSlotId,
+                    key     : syn.playerDeck?.      [nextSlotId] || null,
+                    level   : syn.playerLevels?.    [nextSlotId] || 0
+                };
 
-                const replacement   = pool[Math.floor(Math.random() * pool.length)];
                 const cost          = (syn.swapCount + 1) * SWAP_STEP;
-
-                syn.playerHand[idx] = replacement;
-                syn.playerHand      = sortByRarity(syn.playerHand);
+                syn.playerHand[idx] = nextEntry;
+                const sortedSlots   = sortSlotsByRank(syn.playerHand.map(c => c.slotId));
+                const bySlotMap     = new Map(syn.playerHand.map(c => [c.slotId, c]));
+                syn.playerHand      = sortedSlots.map(s => bySlotMap.get(s));
 
                 syn.swapCount       += 1;
                 syn.totalSwapCost   += cost;
@@ -1640,48 +1846,68 @@ serve(async (req) => {
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                const playerSynergy = evalSynergyHand(syn.playerHand);
+                const safeSave      = {...save, synergySession: null};
+                const playerEval    = evalDeckWarHand       (syn.playerHand,    7);
+                const dealerVisHand = syn.dealerHand.slice  (0,                 7);
+                const dealerVisEval = evalDeckWarHand       (dealerVisHand,     7);
 
                 return new Response(JSON.stringify({
-                    save,
+                    save: safeSave,
                     game: {
-                        status              : "ACTIVE",
-                        bet                 : syn.bet,
-                        payout              : 0,
-                        playerHand          : syn.playerHand,
-                        dealerHand          : [],
-                        dealerPoolSize      : syn.dealerPoolSize,
-                        playerSynergy,
-                        swapCount           : syn.swapCount,
-                        totalSwapCost       : syn.totalSwapCost,
-                        playerNetSynergy    : playerSynergy - syn.totalSwapCost,
-                        dealerSynergy       : null
+                        status                  : "ACTIVE",
+                        bet                     : syn.bet,
+                        payout                  : 0,
+                        playerHand              : syn               .playerHand,
+                        swappedInSlot           : nextSlotId,
+                        dealerVisibleHand       : dealerVisHand,
+                        dealerHiddenCount       : syn.dealerHand    .length - 7,
+                        dealerVisibleSynergy    : dealerVisEval     .score,
+                        dealerVisiblePoker      : dealerVisEval     .pokerLabel,
+                        playerSynergy           : playerEval        .score,
+                        playerPoker             : playerEval        .pokerLabel,
+                        swapCount               : syn               .swapCount,
+                        totalSwapCost           : syn               .totalSwapCost,
+                        playerNetSynergy        : playerEval        .score - syn.totalSwapCost,
+                        remainingShoe           : syn.playerShoe    .length,
+                        dealerSynergy           : null,
+                        dealerPoker             : null
                     }
                 }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
             if (subAction === "FINISH") {
-                const playerSynergy     = evalSynergyHand(syn.playerHand, null, 7);
-                const playerNetSynergy  = playerSynergy - syn.totalSwapCost;
-                const dealerSynergy     = evalSynergyHand(syn.dealerHand, syn.dealerLevels || {}, 10);
-                const won               = playerNetSynergy > dealerSynergy;
-                const payout            = won ? syn.bet * 2 : 0;
+                const playerEval        = evalDeckWarHand(syn.playerHand, 7);
+                const playerNetSynergy  = playerEval.score - syn.totalSwapCost;
+                const dealerEval        = evalDeckWarHand(syn.dealerHand, syn.dealerHand.length);
+                const dealerSynergy     = dealerEval.score;
+
+                let status = "LOSE";
+                let payout = 0;
+
+                if (playerNetSynergy > dealerSynergy) {
+                    status = "WIN";
+                    payout = syn.bet * 2;
+                } else if (playerNetSynergy === dealerSynergy) {
+                    status = "PUSH";
+                    payout = syn.bet;
+                }
 
                 save.stars += payout;
 
                 const finalState = {
-                    status          : won ? "WIN" : "LOSE",
-                    bet             : syn.bet,
+                    status,
+                    bet                 : syn           .bet,
                     payout,
-                    playerHand      : syn.playerHand,
-                    dealerHand      : syn.dealerHand,
-                    dealerLevels    : syn.dealerLevels || {},
-                    dealerPoolSize  : syn.dealerPoolSize,
-                    playerSynergy,
-                    swapCount       : syn.swapCount,
-                    totalSwapCost   : syn.totalSwapCost,
+                    playerHand          : syn           .playerHand,
+                    dealerHand          : syn           .dealerHand,
+                    dealerHiddenCount   : 0,
+                    playerSynergy       : playerEval    .score,
+                    playerPoker         : playerEval    .pokerLabel,
+                    swapCount           : syn           .swapCount,
+                    totalSwapCost       : syn           .totalSwapCost,
                     playerNetSynergy,
-                    dealerSynergy
+                    dealerSynergy,
+                    dealerPoker         : dealerEval    .pokerLabel
                 };
 
                 save.synergySession = null;
@@ -1689,13 +1915,10 @@ serve(async (req) => {
                 const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
                 if (conflictResponse) return conflictResponse;
 
-                return new Response(JSON.stringify({
-                    save,
-                    game: finalState
-                }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+                return new Response(JSON.stringify({save, game: finalState}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
             }
 
-            throw new Error("Invalid Synergy action");
+            throw new Error("Invalid Deck War action");
         } else if (action === "TABI_ABORT") {
             const td = save.tabiDaily;
 

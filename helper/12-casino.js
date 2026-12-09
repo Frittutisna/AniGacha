@@ -477,14 +477,53 @@ async function runBlackjackAction(subAction) {
 
 const CASINO_RULES_TEXT = {
     BLACKJACK   : "Uses your Deck Collection/basic cards for empty slots\nJokers are worth 0 and never bust\nDealer stands on ≥17s\n2-card Blackjack pays 3:2",
-    SYNERGY     : `Requires ≥56 cards\nPlayer draws 7 cards; can swap for other cards\nAim for hand synergy: same studio, franchise, era, etc.\nSwap cost increases by ${SYNERGY_SWAP_STEP}; deducts from hand synergy\nDealer draws 14 cards; scores from top 10\n7 mirrors pre-swap hand rarity-level\n7 random to highest pre-swap rarity\nHigher synergy wins 1:1; dealer wins ties`,
+    SYNERGY     : `Uses your 56-card Deck Collection; empty slots are unskinned\nYou draw 7 cards; Dealer draws 8 from an adaptive deck\nDealer reveals its 7 lowest-rank cards and synergy\nSwap cost increases by ${SYNERGY_SWAP_STEP}; swapped cards are discarded\nScores Card Synergy + best 5-card Poker Synergy (Jokers are wilds)\nHigher net score wins 1:1; ties push`,
     ROULETTE    : "Single-zero European wheel (0-36)\nRed/Black: 18 pockets, pays 1:1\nGreen/Numbers (1-6): 1 pocket, pays 35:1",
     FX          : "Compressed 5-minute FX chart (60 5-second candles)\nBlue = Bullish, Red = Bearish\nLoss-cut triggers at ≤15% equity\nTake-Profit auto-closes at 4x margin\nAdditional orders in a session must match your initial direction\nSettle anytime before 05:00 or hold until market close"
 };
 
-function getOwnedCollectionKeys() {
-    if (!databaseReady || !characterPool) return [];
-    return characterPool.filter(c => (inventory?.[c.uniqueKey] || 0) > 0).map(c => c.uniqueKey);
+const DW_HOUSE_EXTRA_CARDS  = 1;
+const DW_RANK_ORDER         = Object.fromEntries(DECK_RANKS.map((r, i) => [r, 14 - i]));
+const DW_SUIT_ORDER         = {Clubs: 0, Diamonds: 1, Hearts: 2, Spades: 3};
+const DW_RANK_NUM           = {"2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, J: 11, Q: 12, K: 13, A: 14};
+const DW_ROYAL_MASK         = (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
+
+const DW_POKER_HAND_META = {
+    FIVE_OF_A_KIND  : {pts: 500,    label: "Five of a Kind"},
+    ROYAL_FLUSH     : {pts: 400,    label: "Royal Flush"},
+    STRAIGHT_FLUSH  : {pts: 250,    label: "Straight Flush"},
+    FOUR_OF_A_KIND  : {pts: 200,    label: "Four of a Kind"},
+    FULL_HOUSE      : {pts: 125,    label: "Full House"},
+    FLUSH           : {pts: 100,    label: "Flush"},
+    STRAIGHT        : {pts: 75,     label: "Straight"},
+    THREE_OF_A_KIND : {pts: 50,     label: "Three of a Kind"},
+    TWO_PAIR        : {pts: 30,     label: "Two Pair"},
+    ONE_PAIR        : {pts: 15,     label: "One Pair"},
+    HIGH_CARD       : {pts: 0,      label: "High Card"}
+};
+
+const DW_STRAIGHT_WINDOW_MASKS = [
+    [14, 2,  3,  4,  5],
+    [2,  3,  4,  5,  6],
+    [3,  4,  5,  6,  7],
+    [4,  5,  6,  7,  8],
+    [5,  6,  7,  8,  9],
+    [6,  7,  8,  9,  10],
+    [7,  8,  9,  10, 11],
+    [8,  9,  10, 11, 12],
+    [9,  10, 11, 12, 13],
+    [10, 11, 12, 13, 14]
+].map(w => w.reduce((m, r) => m | (1 << r), 0));
+
+function dwPopcnt(x) {
+    let c = 0;
+
+    while (x) {
+        x &= x - 1;
+        c++;
+    }
+
+    return c;
 }
 
 function shuffleArrayCopy(arr) {
@@ -498,16 +537,148 @@ function shuffleArrayCopy(arr) {
     return copy;
 }
 
-function getClientHandSynergy(keys = [], levelMap = null, maxSlots = 7) {
-    const chars     = (keys || []).map(k => characterMap?.get(k)).filter(Boolean);
-    const getLevel  = levelMap ? (c) => (levelMap[c.uniqueKey] ?? 0) : null;
+function sortDeckWarSlots(slots = []) {
+    return [...slots].sort((a, b) => {
+        const [sa, ra]  = a.split(":");
+        const [sb, rb]  = b.split(":");
+        const diff      = (DW_RANK_ORDER[ra] || 0) - (DW_RANK_ORDER[rb] || 0);
 
-    if (typeof computeHandSynergy === "function") return computeHandSynergy(chars, getLevel, maxSlots).score;
-    return chars.slice(0, maxSlots).reduce((sum, c) => sum + (SYNERGY_RARITY_POINTS?.[c.rarity?.tier] || 1), 0);
+        return diff !== 0 ? diff : (DW_SUIT_ORDER[sa] || 0) - (DW_SUIT_ORDER[sb] || 0);
+    });
 }
 
-function renderSynergyCardHTML(uniqueKey, {selectable = false, selected = false, hidden = false, isDealer = false, dealerLevel = 0} = {}) {
-    if (hidden || !uniqueKey) return `
+function evaluateDeckWarPokerHand(slotIds = []) {
+    let jokers          = 0;
+    const rankCounts    = new Int8Array(15);
+    const suitCounts    = new Int8Array(4);
+    const suitRanks     = [0, 0, 0, 0];
+    let allRanksMask    = 0;
+    const suitIdxMap    = {Spades: 0, Hearts: 1, Diamonds: 2, Clubs: 3};
+
+    for (const slotId of (slotIds || [])) {
+        if (!slotId) continue;
+        const [suit, rank] = slotId.split(":");
+
+        if (rank === "R") {
+            jokers++;
+            continue;
+        }
+
+        const rn = DW_RANK_NUM  [rank];
+        const si = suitIdxMap   [suit];
+
+        if (!rn || si == null) continue;
+
+        rankCounts[rn]++;
+        suitCounts[si]++;
+
+        suitRanks[si]   |= (1 << rn);
+        allRanksMask    |= (1 << rn);
+    }
+
+    let maxRankCount = 0;
+    for (let r = 2; r <= 14; r++) if (rankCounts[r] > maxRankCount) maxRankCount = rankCounts[r];
+
+    if (maxRankCount + jokers >= 5) return "FIVE_OF_A_KIND";
+
+    for (let s = 0; s < 4; s++)                                             if (dwPopcnt(suitRanks[s] & DW_ROYAL_MASK)  + jokers >= 5) return "ROYAL_FLUSH";
+    for (let s = 0; s < 4; s++) for (const wm of DW_STRAIGHT_WINDOW_MASKS)  if (dwPopcnt(suitRanks[s] & wm)             + jokers >= 5) return "STRAIGHT_FLUSH";
+
+    if (maxRankCount + jokers >= 4) return "FOUR_OF_A_KIND";
+
+    for (let r1 = 2; r1 <= 14; r1++) {
+        const n1 = Math.max(0, 3 - rankCounts[r1]);
+    
+        if  (n1 > jokers)                                                                                   continue;
+        for (let r2 = 2; r2 <= 14; r2++) if (r1 !== r2 && n1 + Math.max(0, 2 - rankCounts[r2]) <= jokers)   return "FULL_HOUSE";
+    }
+
+    for (let s = 0; s < 4; s++)                 if (suitCounts[s]               + jokers >= 5) return "FLUSH";
+    for (const wm of DW_STRAIGHT_WINDOW_MASKS)  if (dwPopcnt(allRanksMask & wm) + jokers >= 5) return "STRAIGHT";
+
+    if (maxRankCount + jokers >= 3) return "THREE_OF_A_KIND";
+
+    for (let r1 = 2; r1 <= 14; r1++) {
+        const n1 = Math.max(0, 2 - rankCounts[r1]);
+
+        if  (n1 > jokers)                                                                           continue;
+        for (let r2 = r1 + 1; r2 <= 14; r2++) if (n1 + Math.max(0, 2 - rankCounts[r2]) <= jokers)   return "TWO_PAIR";
+    }
+
+    if (maxRankCount + jokers >= 2) return "ONE_PAIR";
+    return "HIGH_CARD";
+}
+
+function computeDeckWarCardSynergy(entries = [], maxSlots = 7, powerScale = 0.5) {
+    const filledEntries = (entries || []).filter(e => e?.key && characterMap?.has(e.key));
+    const filled        = filledEntries.length;
+
+    if (filled === 0) return 0;
+
+    const completionPts = filled * 2 + (filled === maxSlots ? 16 : 0);
+    let powerPts        = 0;
+
+    const franchiseCounts   = new Map();
+    const studioCounts      = new Map();
+    const sourceCounts      = new Map();
+    const eraCounts         = new Map();
+    const genreCounts       = new Map();
+    const tagCounts         = new Map();
+
+    for (const entry of filledEntries) {
+        const c         = characterMap.get(entry.key);
+        const tierPts   = SYNERGY_RARITY_POINTS?.[c.rarity?.tier] || 1;
+        const level     = Math.max(0, Math.min(3, Number(entry.level) || 0));
+
+        powerPts += Math.round((tierPts + level * 4) * powerScale);
+
+        if (c.rootAnimeId)  franchiseCounts .set(c.rootAnimeId, (franchiseCounts    .get(c.rootAnimeId) || 0) + 1);
+        if (c.source)       sourceCounts    .set(c.source,      (sourceCounts       .get(c.source)      || 0) + 1);
+
+        const era = getCharacterEraKey(c);
+        if (era) eraCounts.set(era, (eraCounts.get(era) || 0) + 1);
+
+        for (const s of c.studios   || []) studioCounts .set(s, (studioCounts   .get(s) || 0) + 1);
+        for (const g of c.genres    || []) genreCounts  .set(g, (genreCounts    .get(g) || 0) + 1);
+        for (const t of c.tags      || []) tagCounts    .set(t, (tagCounts      .get(t) || 0) + 1);
+    }
+
+    const calcPairSum = (countMap, weight, maxItems = Infinity) => {
+        const counts    = Array.from(countMap.values()).filter(cnt => cnt >= 2).sort((a, b) => b - a).slice(0, maxItems);
+        let pts         = 0;
+
+        for (const cnt of counts) pts += ((cnt * (cnt - 1)) / 2) * weight;
+        return Math.round(pts);
+    };
+
+    return (
+        completionPts + powerPts                +
+        calcPairSum(franchiseCounts,    16)     +
+        calcPairSum(studioCounts,       8)      +
+        calcPairSum(eraCounts,          4)      +
+        calcPairSum(genreCounts,        2, 3)   +
+        calcPairSum(sourceCounts,       1)      +
+        calcPairSum(tagCounts,          1, 3)
+    );
+}
+
+function evaluateDeckWarHand(entries = [], maxSlots = 7) {
+    const slotIds   = (entries || []).map(e => e.slotId);
+    const cardSyn   = computeDeckWarCardSynergy(entries, maxSlots, 0.5);
+    const pokerKey  = evaluateDeckWarPokerHand(slotIds);
+    const pokerMeta = DW_POKER_HAND_META[pokerKey] || DW_POKER_HAND_META.HIGH_CARD;
+
+    return {
+        score       : cardSyn + pokerMeta.pts,
+        cardSynergy : cardSyn,
+        pokerKey,
+        pokerLabel  : pokerMeta.label,
+        pokerPts    : pokerMeta.pts
+    };
+}
+
+function renderSynergyCardHTML(entry, {selectable = false, selected = false, hidden = false, isDealer = false} = {}) {
+    if (hidden || !entry || !entry.slotId) return `
         <div class="w-full rounded-lg overflow-hidden bg-slate-800 border-2 border-slate-600 text-white flex flex-col select-none">
             <div class="relative aspect-[3/4] w-full flex items-center justify-center bg-gradient-to-br from-slate-700 to-slate-900">
                 <span class="text-xl font-black text-slate-400">?</span>
@@ -518,17 +689,7 @@ function renderSynergyCardHTML(uniqueKey, {selectable = false, selected = false,
         </div>
     `;
 
-    const char = characterMap?.get(uniqueKey);
-    if (!char) return "";
-
-    const r             = char.rarity;
-    const safeName      = escapeHTML(char.name);
-    const listPrefix    = !isDealer && isListCharacter(char) ? "L" : "";
-    const dupCount      = inventory?.[char.uniqueKey] || 1;
-    const dupLevel      = isDealer ? (dealerLevel > 0 ? String(dealerLevel) : "") : (dupCount >= 6 ? "3" : dupCount >= 3 ? "2" : dupCount === 2 ? "1" : "");
-    const isLocked      = lockedCards?.has(char.uniqueKey);
-    const suit          = char.deckSuit || "Spades";
-    const rank          = char.deckRank || "2";
+    const [suit, rank]  = entry.slotId.split(":");
     const suitStyle     = getDeckSuitStyle(suit);
     const rankLabel     = `${rank} ${suitStyle.symbol}`;
     const fullRankSuit  = `${getDeckRankFullName(rank)} of ${suit}`;
@@ -536,6 +697,40 @@ function renderSynergyCardHTML(uniqueKey, {selectable = false, selected = false,
     const cursorCls     = selectable ? "cursor-pointer hover:-translate-y-0.5 transition" : "";
     const tag           = selectable ? "button" : "div";
     const typeAttr      = selectable ? 'type="button"' : "";
+    const slotAttr      = selectable ? `data-syn-hand-slot="${escapeHTML(entry.slotId)}"` : "";
+    const char          = entry.key ? characterMap?.get(entry.key) : null;
+
+    if (!char) {
+        const emptyStyle = DECK_EMPTY_CARD_STYLES[suit] || DECK_EMPTY_CARD_STYLES.Spades;
+
+        return `
+            <${tag} ${typeAttr} ${slotAttr}
+                title="${escapeHTML(`${fullRankSuit}\nUnskinned Card (0 Card Synergy)`)}"
+                class="w-full rounded-lg overflow-hidden ${emptyStyle.cardBg} ${emptyStyle.border} ${ringCls} ${cursorCls} text-white flex flex-col text-left">
+                <div class="overflow-hidden flex flex-col w-full h-full">
+                    <div class="relative aspect-[3/4] w-full flex items-center justify-center select-none">
+                        <span class="absolute top-1 left-1 px-1 py-0.5 rounded text-[10px] font-bold text-white leading-none">
+                            ${escapeHTML(rankLabel)}
+                        </span>
+                        ${renderPlayingCardCenter(rank, suitStyle.symbol)}
+                        <span class="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[10px] font-bold text-white leading-none rotate-180">
+                            ${escapeHTML(rankLabel)}
+                        </span>
+                    </div>
+                    <div class="p-1 flex-1 flex flex-col justify-center text-center ${emptyStyle.footerBg} text-white">
+                        <div class="font-bold text-[11px] leading-tight line-clamp-1">${escapeHTML(fullRankSuit)}</div>
+                    </div>
+                </div>
+            </${tag}>
+        `;
+    }
+
+    const r             = char.rarity;
+    const safeName      = escapeHTML(char.name);
+    const listPrefix    = !isDealer && isListCharacter(char) ? "L" : "";
+    const lvlNum        = isDealer ? (Number(entry.level) || 0) : getCharacterLevel(inventory?.[char.uniqueKey] || 1);
+    const dupLevel      = lvlNum > 0 ? String(lvlNum) : "";
+    const isLocked      = lockedCards?.has(char.uniqueKey);
 
     const lockBadgeHtml = isDealer ? "" : `
         <span aria-hidden="true"
@@ -561,7 +756,7 @@ function renderSynergyCardHTML(uniqueKey, {selectable = false, selected = false,
            </div>`;
 
     return `
-        <${tag} ${typeAttr} ${selectable ? `data-syn-hand-key="${escapeHTML(char.uniqueKey)}"` : ""}
+        <${tag} ${typeAttr} ${slotAttr}
             title="${escapeHTML(`${fullRankSuit}\n${char.name}\n${getAnimeTitle(char)}`)}"
             class="w-full rounded-lg overflow-hidden bg-white dark:bg-slate-900 ${r.border} ${ringCls} ${cursorCls} flex flex-col text-left">
             <div class="${r.badge} !border-0 overflow-hidden flex flex-col w-full h-full">
@@ -601,8 +796,6 @@ function renderSynergyUI() {
     if (!dealerWrap || !playerWrap || !betInput || !startBtn) return;
 
     const isGuest       = !currentUser;
-    const ownedKeys     = getOwnedCollectionKeys();
-    const hasMinCards   = ownedKeys.length >= 56;
     const isActive      = casinoSynState?.status === "ACTIVE";
     betInput.disabled   = casinoBusy || isActive;
 
@@ -626,62 +819,71 @@ function renderSynergyUI() {
         actionRow?.     classList.remove    ("grid");
         betControls?.   classList.remove    ("opacity-50", "pointer-events-none");
 
-        const remSyn = getRemainingDailyCasinoBet("SYNERGY");
-        startBtn.disabled = casinoBusy || !databaseReady || !hasMinCards || (!isGuest && (stars < 1 || remSyn < 1));
+        const remSyn        = getRemainingDailyCasinoBet("SYNERGY");
+        startBtn.disabled   = casinoBusy || !databaseReady || (!isGuest && (stars < 1 || remSyn < 1));
 
         return;
     }
 
-    dealerWrap.className = "grid grid-cols-4 sm:grid-cols-7 gap-1.5 min-h-[8.5rem] items-center";
+    dealerWrap.className = "grid grid-cols-4 sm:grid-cols-8 gap-1.5 min-h-[8.5rem] items-center";
     playerWrap.className = "grid grid-cols-4 sm:grid-cols-7 gap-1.5 min-h-[8.5rem] items-center";
 
     const {
-        status,
-        bet,
-        payout,
+        status, bet, payout,
         playerHand              = [],
+        dealerVisibleHand       = [],
         dealerHand              = [],
-        dealerLevels            = {},
+        dealerHiddenCount       = DW_HOUSE_EXTRA_CARDS,
+        dealerVisibleSynergy    = null,
+        dealerVisiblePoker      = "",
         revealedDealerIndices   = null,
         revealing               = false,
         playerSynergy           = 0,
+        playerPoker             = "",
         swapCount               = 0,
         totalSwapCost           = 0,
         playerNetSynergy        = 0,
-        dealerSynergy           = null
+        remainingShoe           = 49,
+        dealerSynergy           = null,
+        dealerPoker             = ""
     } = casinoSynState;
 
     const nextSwapCost  = (swapCount + 1) * SYNERGY_SWAP_STEP;
-    const canSwapPool   = ownedKeys.length > playerHand.length;
+    const canSwapPool   = remainingShoe > 0;
 
-    if (isActive && casinoSynSelectedKey && !playerHand.includes(casinoSynSelectedKey)) casinoSynSelectedKey = null;
-    const revealedSet = Array.isArray(revealedDealerIndices) ? new Set(revealedDealerIndices) : new Set(dealerHand.map((_, idx) => idx));
+    if (isActive && casinoSynSelectedKey && !playerHand.some(c => c.slotId === casinoSynSelectedKey)) casinoSynSelectedKey = null;
 
-    dealerWrap.innerHTML = isActive
-        ? Array.from({length: Math.max(14, dealerHand.length || 14)}, () => renderSynergyCardHTML(null, {hidden: true, isDealer: true})).join("")
-        : dealerHand.map((k, idx) => renderSynergyCardHTML(revealedSet.has(idx) ? k : null, {
+    if (isActive) {
+        const visibleHtml   = dealerVisibleHand.map(c => renderSynergyCardHTML(c, {isDealer: true})).join("");
+        const hiddenHtml    = Array.from({length: Math.max(0, dealerHiddenCount)}, () => renderSynergyCardHTML(null, {hidden: true, isDealer: true})).join("");
+
+        dealerWrap.innerHTML        = visibleHtml + hiddenHtml;
+        dealerScoreEl.textContent   = dealerVisibleSynergy != null ? `${dealerVisibleSynergy.toLocaleString()}+?${dealerVisiblePoker ? ` (${dealerVisiblePoker})` : ""}` : "?";
+    } else {
+        const revealedSet = Array.isArray(revealedDealerIndices) ? new Set(revealedDealerIndices) : new Set(dealerHand.map((_, idx) => idx));
+
+        dealerWrap.innerHTML = dealerHand.map((c, idx) => renderSynergyCardHTML(revealedSet.has(idx) ? c : null, {
             hidden      : !revealedSet.has(idx),
-            isDealer    : true,
-            dealerLevel : dealerLevels[k] ?? 0
+            isDealer    : true
         })).join("");
 
-    playerWrap.innerHTML = playerHand.map(k => renderSynergyCardHTML(k, {
+        if (revealing || revealedSet.size < dealerHand.length) {
+            const revealedEntries   = dealerHand.filter((_, idx) => revealedSet.has(idx));
+            const partialEval       = evaluateDeckWarHand(revealedEntries, revealedEntries.length);
+
+            dealerScoreEl       .textContent = `${partialEval.score.toLocaleString()}+? (${partialEval.pokerLabel})`;
+        } else dealerScoreEl    .textContent = `${Number(dealerSynergy || 0).toLocaleString()}${dealerPoker ? ` (${dealerPoker})` : ""}`;
+    }
+
+    playerWrap.innerHTML = playerHand.map(c => renderSynergyCardHTML(c, {
         selectable  : isActive && !casinoBusy,
-        selected    : isActive && casinoSynSelectedKey === k,
+        selected    : isActive && casinoSynSelectedKey === c.slotId,
         isDealer    : false
     })).join("");
 
-    if (isActive || dealerSynergy == null) dealerScoreEl.textContent = "?";
-    else if (revealing || revealedSet.size < dealerHand.length) {
-        const revealedKeys      = dealerHand.filter((_, idx) => revealedSet.has(idx));
-        const partialSynergy    = getClientHandSynergy(revealedKeys, dealerLevels, 10);
-
-        dealerScoreEl.textContent       = `${partialSynergy .toLocaleString()}+?`;
-    } else dealerScoreEl.textContent    = `${dealerSynergy  .toLocaleString()}`;
-
-    synScoreEl.textContent = `${playerSynergy       .toLocaleString()}`;
-    swapCostEl.textContent = `${totalSwapCost       .toLocaleString()}`;
-    netScoreEl.textContent = `${playerNetSynergy    .toLocaleString()}`;
+    synScoreEl.textContent = `${playerSynergy.toLocaleString()}${playerPoker ? ` (${playerPoker})` : ""}`;
+    swapCostEl.textContent = `${totalSwapCost.toLocaleString()}`;
+    netScoreEl.textContent = `${playerNetSynergy.toLocaleString()}`;
 
     actionRow?.classList.toggle("hidden",   !isActive);
     actionRow?.classList.toggle("grid",     isActive);
@@ -696,123 +898,169 @@ function renderSynergyUI() {
     betControls?.classList.toggle("opacity-50",             isActive);
     betControls?.classList.toggle("pointer-events-none",    isActive);
 
-    const remSyn = getRemainingDailyCasinoBet("SYNERGY");
-    startBtn.disabled = casinoBusy || isActive || !hasMinCards || (!isGuest && (stars < 1 || remSyn < 1));
+    const remSyn        = getRemainingDailyCasinoBet("SYNERGY");
+    startBtn.disabled   = casinoBusy || isActive || (!isGuest && (stars < 1 || remSyn < 1));
 
     if (isActive || revealing) statusBanner?.classList.add("hidden");
     else if (statusBanner) {
         const profit    = payout - bet;
         const winCls    = "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300";
+        const pushCls   = "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300";
         const lossCls   = "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300";
-        const isWin     = status === "WIN";
+        let text        = `Dealer Wins ${Number(dealerSynergy).toLocaleString()}-${playerNetSynergy.toLocaleString()}: Lost ★ ${bet.toLocaleString()}`;
+        let cls         = lossCls;
 
-        statusBanner.textContent = isWin
-            ? `You Win ${playerNetSynergy.toLocaleString()}-${Number(dealerSynergy).toLocaleString()}: Won ★ ${profit.toLocaleString()}`
-            : `Dealer Wins ${Number(dealerSynergy).toLocaleString()}-${playerNetSynergy.toLocaleString()}: Lost ★ ${bet.toLocaleString()}`;
+        if (status === "WIN") {
+            text    = `You Win ${playerNetSynergy.toLocaleString()}-${Number(dealerSynergy).toLocaleString()}: Won ★ ${profit.toLocaleString()}`;
+            cls     = winCls;
+        } else if (status === "PUSH") {
+            text    = `Push ${playerNetSynergy.toLocaleString()}-${Number(dealerSynergy).toLocaleString()}: Won ★ 0`;
+            cls     = pushCls;
+        }
 
-        statusBanner.className = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${isWin ? winCls : lossCls}`;
+        statusBanner.textContent    = text;
+        statusBanner.className      = `rounded-lg border px-3 py-2 text-center text-sm font-bold ${cls}`;
     }
 }
 
-function sortHandByRarity(keys = [], levelMap = null) {return [...keys].sort((a, b) => {
-    const ta = SYNERGY_TIER_ORDER[characterMap?.get(a)?.rarity?.tier] || 0;
-    const tb = SYNERGY_TIER_ORDER[characterMap?.get(b)?.rarity?.tier] || 0;
+function buildGuestAdaptiveHouseDeck(cleanPlayerDeck, playerLevels) {
+    const allSlots  = [];
+    const bySlot    = new Map();
 
-    if (tb !== ta) return tb - ta;
+    for (const s of DECK_SUITS) {
+        for (const r of DECK_RANKS) {
+            const slotId = `${s}:${r}`;
 
-    const la = levelMap ? (levelMap[a] ?? 0) : getCharacterLevel(inventory?.[a] || 1);
-    const lb = levelMap ? (levelMap[b] ?? 0) : getCharacterLevel(inventory?.[b] || 1);
+            allSlots.push   (slotId);
+            bySlot.set      (slotId, []);
+        }
+    }
 
-    return lb - la;
-})}
-
-function buildGuestDealerHand(playerHand = []) {
-    const globalKeys    = (characterPool || []).map(c => c.uniqueKey).filter(Boolean);
-    const byTier        = new Map();
+    const studioFreq    = new Map();
+    const eraFreq       = new Map();
 
     for (const c of (characterPool || [])) {
-        if (!c?.uniqueKey) continue;
+        const slotId = `${c.deckSuit || "Spades"}:${c.deckRank || "2"}`;
 
-        const t = c.rarity?.tier || "F";
-        if (!byTier.has(t)) byTier.set(t, []);
-        byTier.get(t).push(c.uniqueKey);
+        if  (bySlot.has(slotId))            bySlot      .get(slotId).push(c);
+        for (const s of c.studios || [])    studioFreq  .set(s, (studioFreq.get(s) || 0) + 1);
+
+        const era = getCharacterEraKey(c);
+        if (era) eraFreq.set(era, (eraFreq.get(era) || 0) + 1);
     }
 
-    const picked        = [];
-    const used          = new Set();
-    const dealerLevels  = {};
+    const playerDeckEntries = allSlots.map(slotId => ({
+        slotId,
+        key     : cleanPlayerDeck   [slotId] || null,
+        level   : playerLevels      [slotId] || 0
+    }));
 
-    for (const pKey of playerHand) {
-        const pChar         = characterMap?.get(pKey);
-        const tier          = pChar?.rarity?.tier || "F";
-        const mirroredLevel = getCharacterLevel(inventory?.[pKey] || 1);
-        const candidates    = shuffleArrayCopy(byTier.get(tier) || globalKeys);
-        const chosen        = candidates.find(k => !used.has(k)) || candidates[0];
+    const playerTotalSyn    = computeDeckWarCardSynergy(playerDeckEntries, 56, 1.0);
+    const norm              = Math.max(0, Math.min(1, (playerTotalSyn - 5200) / 19500));
+    const pCurate           = norm;
+    const topStudios        = Array.from(studioFreq .entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(e => e[0]);
+    const topEras           = Array.from(eraFreq    .entries()).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]);
+    const targetStudio      = topStudios    [Math.floor(Math.random() * Math.max(1, topStudios  .length))] || null;
+    const targetEra         = topEras       [Math.floor(Math.random() * Math.max(1, topEras     .length))] || null;
+    const houseDeck         = {};
 
-        if (chosen) {
-            picked          .push   (chosen);
-            used            .add    (chosen);
+    for (const slotId of allSlots) {
+        const pool = bySlot.get(slotId);
+        if (!pool || !pool.length) continue;
 
-            dealerLevels[chosen] = mirroredLevel;
+        if (Math.random() >= pCurate) {
+            houseDeck[slotId] = pool[Math.floor(Math.random() * pool.length)].uniqueKey;
+            continue;
         }
-    }
 
-    const maxPlayerRank = Math.max(...playerHand.map    (k => SYNERGY_TIER_ORDER    [characterMap?.get(k)?.rarity?.tier] || 1));
-    const eligiblePool  = globalKeys.filter             (k => (SYNERGY_TIER_ORDER   [characterMap?.get(k)?.rarity?.tier] || 1) <= maxPlayerRank);
+        let best    = pool[0];
+        let bestVal = -1;
+        const step  = pool.length > 120 ? Math.floor(pool.length / 120) : 1;
 
-    for (const k of shuffleArrayCopy(eligiblePool)) {
-        if (picked.length >= 14) break;
+        for (let i = 0; i < pool.length; i += step) {
+            const c = pool[i];
+            let val = (SYNERGY_RARITY_POINTS?.[c.rarity?.tier] || 1) * (0.4 + norm * 0.6);
 
-        if (!used.has(k)) {
-            picked          .push   (k);
-            used            .add    (k);
+            if (targetStudio    && c.studios?.has(targetStudio))        val += 55;
+            if (targetEra       && getCharacterEraKey(c) === targetEra) val += 20;
 
-            dealerLevels[k] = 0;
+            if (val > bestVal) {
+                bestVal = val;
+                best    = c;
+            }
         }
+
+        houseDeck[slotId] = best.uniqueKey;
     }
 
-    return {
-        dealerHand      : sortHandByRarity(picked.slice(0, 14), dealerLevels),
-        dealerLevels,
-        dealerPoolSize  : globalKeys.length
-    };
+    return {allSlots, houseDeck};
 }
 
 function handleGuestSynergy(subAction, bet = 10) {
-    const ownedKeys = getOwnedCollectionKeys();
-    const fakeBet   = Math.min(1000, Math.max(1, Math.floor(Number(bet) || 10)));
+    const fakeBet = Math.min(1000, Math.max(1, Math.floor(Number(bet) || 10)));
 
     if (subAction === "START") {
-        if (ownedKeys.length < 56) return null;
+        const cleanDeck     = typeof getSanitizedDeck === "function" ? getSanitizedDeck(playerDeck) : (playerDeck || {});
+        const playerLevels  = {};
 
-        const playerHand                                    = sortHandByRarity      (shuffleArrayCopy(ownedKeys).slice(0, 7));
-        const {dealerHand, dealerLevels, dealerPoolSize}    = buildGuestDealerHand  (playerHand);
-        const playerSynergy                                 = getClientHandSynergy  (playerHand);
+        for (const s of DECK_SUITS) {
+            for (const r of DECK_RANKS) {
+                const slotId            = `${s}:${r}`;
+                const key               = cleanDeck[slotId];
+                playerLevels[slotId]    = key ? getCharacterLevel(inventory?.[key] || 1) : 0;
+            }
+        }
+
+        const {allSlots, houseDeck} = buildGuestAdaptiveHouseDeck(cleanDeck, playerLevels);
+
+        const pShoe         = shuffleArrayCopy(allSlots);
+        const playerSlots   = sortDeckWarSlots(pShoe.slice(0, 7));
+        const playerShoe    = pShoe.slice(7);
+        const hShoe         = shuffleArrayCopy(allSlots);
+        const dealerSlots   = sortDeckWarSlots(hShoe.slice(0, 7 + DW_HOUSE_EXTRA_CARDS));
+
+        const playerHand = playerSlots.map(slotId => ({
+            slotId,
+            key     : cleanDeck     [slotId] || null,
+            level   : playerLevels  [slotId] || 0
+        }));
+
+        const dealerHand    = dealerSlots.map(slotId => ({
+            slotId,
+            key     : houseDeck     [slotId] || null,
+            level   : playerLevels  [slotId] || 0
+        }));
 
         casinoSynGuestState = {
             bet             : fakeBet,
-            playerHand,
-            dealerHand,
-            dealerLevels,
-            dealerPoolSize,
+            playerDeck      : cleanDeck,
+            playerLevels, playerHand, playerShoe, dealerHand,
             swapCount       : 0,
             totalSwapCost   : 0
         };
 
-        casinoSynSelectedKey = null;
+        casinoSynSelectedKey    = null;
+        const playerEval        = evaluateDeckWarHand   (playerHand,    7);
+        const dealerVisHand     = dealerHand.slice      (0,             7);
+        const dealerVisEval     = evaluateDeckWarHand   (dealerVisHand, 7);
 
         return {
-            status              : "ACTIVE",
-            bet                 : fakeBet,
-            payout              : 0,
+            status                  : "ACTIVE",
+            bet                     : fakeBet,
+            payout                  : 0,
             playerHand,
-            dealerHand          : [],
-            dealerPoolSize,
-            playerSynergy,
-            swapCount           : 0,
-            totalSwapCost       : 0,
-            playerNetSynergy    : playerSynergy,
-            dealerSynergy       : null
+            dealerVisibleHand       : dealerVisHand,
+            dealerHiddenCount       : dealerHand    .length - 7,
+            dealerVisibleSynergy    : dealerVisEval .score,
+            dealerVisiblePoker      : dealerVisEval .pokerLabel,
+            playerSynergy           : playerEval    .score,
+            playerPoker             : playerEval    .pokerLabel,
+            swapCount               : 0,
+            totalSwapCost           : 0,
+            playerNetSynergy        : playerEval    .score,
+            remainingShoe           : playerShoe    .length,
+            dealerSynergy           : null,
+            dealerPoker             : null
         };
     }
 
@@ -820,59 +1068,84 @@ function handleGuestSynergy(subAction, bet = 10) {
     const activeBet = casinoSynGuestState.bet || fakeBet;
 
     if (subAction === "SWAP") {
-        const idx = casinoSynGuestState.playerHand.indexOf(casinoSynSelectedKey);
-        if (idx === -1) return null;
+        const idx = casinoSynGuestState.playerHand.findIndex(c => c.slotId === casinoSynSelectedKey);
+        if (idx === -1 || !casinoSynGuestState.playerShoe.length) return null;
 
-        const inHandSet = new Set(casinoSynGuestState.playerHand);
-        const pool      = ownedKeys.filter(k => !inHandSet.has(k));
+        const nextSlotId = casinoSynGuestState.playerShoe.shift();
 
-        if (!pool.length) return null;
+        const nextEntry = {
+            slotId  : nextSlotId,
+            key     : casinoSynGuestState.playerDeck?.      [nextSlotId] || null,
+            level   : casinoSynGuestState.playerLevels?.    [nextSlotId] || 0
+        };
 
-        const replacement   = pool[Math.floor(Math.random() * pool.length)];
-        const cost          = (casinoSynGuestState.swapCount + 1) * SYNERGY_SWAP_STEP;
+        const cost = (casinoSynGuestState.swapCount + 1) * SYNERGY_SWAP_STEP;
+        casinoSynGuestState.playerHand[idx] = nextEntry;
 
-        casinoSynGuestState.playerHand[idx] =   replacement;
-        casinoSynGuestState.playerHand      =   sortHandByRarity(casinoSynGuestState.playerHand);
+        const sortedSlots   = sortDeckWarSlots(casinoSynGuestState.playerHand.map(c => c.slotId));
+        const bySlotMap     = new Map(casinoSynGuestState.playerHand.map(c => [c.slotId, c]));
+
+        casinoSynGuestState.playerHand      =   sortedSlots.map(s => bySlotMap.get(s));
         casinoSynGuestState.swapCount       +=  1;
         casinoSynGuestState.totalSwapCost   +=  cost;
-        casinoSynSelectedKey                =   replacement;
-        const playerSynergy                 =   getClientHandSynergy(casinoSynGuestState.playerHand);
+        casinoSynSelectedKey                =   nextSlotId;
+
+        const playerEval    = evaluateDeckWarHand                   (casinoSynGuestState.playerHand,    7);
+        const dealerVisHand = casinoSynGuestState.dealerHand.slice  (0,                                 7);
+        const dealerVisEval = evaluateDeckWarHand                   (dealerVisHand,                     7);
 
         return {
-            status              : "ACTIVE",
-            bet                 : activeBet,
-            payout              : 0,
-            playerHand          : [...casinoSynGuestState.playerHand],
-            dealerHand          : [],
-            dealerPoolSize      : casinoSynGuestState.dealerPoolSize,
-            playerSynergy,
-            swapCount           : casinoSynGuestState.swapCount,
-            totalSwapCost       : casinoSynGuestState.totalSwapCost,
-            playerNetSynergy    : playerSynergy - casinoSynGuestState.totalSwapCost,
-            dealerSynergy       : null
+            status                  : "ACTIVE",
+            bet                     : activeBet,
+            payout                  : 0,
+            playerHand              : [...casinoSynGuestState.playerHand],
+            swappedInSlot           : nextSlotId,
+            dealerVisibleHand       : dealerVisHand,
+            dealerHiddenCount       : casinoSynGuestState   .dealerHand.length - 7,
+            dealerVisibleSynergy    : dealerVisEval         .score,
+            dealerVisiblePoker      : dealerVisEval         .pokerLabel,
+            playerSynergy           : playerEval            .score,
+            playerPoker             : playerEval            .pokerLabel,
+            swapCount               : casinoSynGuestState   .swapCount,
+            totalSwapCost           : casinoSynGuestState   .totalSwapCost,
+            playerNetSynergy        : playerEval            .score - casinoSynGuestState.totalSwapCost,
+            remainingShoe           : casinoSynGuestState   .playerShoe.length,
+            dealerSynergy           : null,
+            dealerPoker             : null
         };
     }
 
     if (subAction === "FINISH") {
-        const playerSynergy     = getClientHandSynergy(casinoSynGuestState.playerHand, null, 7);
-        const playerNetSynergy  = playerSynergy - casinoSynGuestState.totalSwapCost;
-        const dealerSynergy     = getClientHandSynergy(casinoSynGuestState.dealerHand, casinoSynGuestState.dealerLevels, 10);
-        const won               = playerNetSynergy > dealerSynergy;
-        const payout            = won ? activeBet * 2 : 0;
+        const playerEval        = evaluateDeckWarHand(casinoSynGuestState.playerHand, 7);
+        const playerNetSynergy  = playerEval.score - casinoSynGuestState.totalSwapCost;
+        const dealerEval        = evaluateDeckWarHand(casinoSynGuestState.dealerHand, casinoSynGuestState.dealerHand.length);
+        const dealerSynergy     = dealerEval.score;
+
+        let status = "LOSE";
+        let payout = 0;
+
+        if (playerNetSynergy > dealerSynergy) {
+            status = "WIN";
+            payout = activeBet * 2;
+        } else if (playerNetSynergy === dealerSynergy) {
+            status = "PUSH";
+            payout = activeBet;
+        }
 
         const res = {
-            status          : won ? "WIN" : "LOSE",
-            bet             : activeBet,
+            status,
+            bet                 : activeBet,
             payout,
-            playerHand      : [...casinoSynGuestState.playerHand],
-            dealerHand      : [...casinoSynGuestState.dealerHand],
-            dealerLevels    : {...casinoSynGuestState.dealerLevels},
-            dealerPoolSize  : casinoSynGuestState.dealerPoolSize,
-            playerSynergy,
-            swapCount       : casinoSynGuestState.swapCount,
-            totalSwapCost   : casinoSynGuestState.totalSwapCost,
+            playerHand          : [...casinoSynGuestState.playerHand],
+            dealerHand          : [...casinoSynGuestState.dealerHand],
+            dealerHiddenCount   : 0,
+            playerSynergy       : playerEval            .score,
+            playerPoker         : playerEval            .pokerLabel,
+            swapCount           : casinoSynGuestState   .swapCount,
+            totalSwapCost       : casinoSynGuestState   .totalSwapCost,
             playerNetSynergy,
-            dealerSynergy
+            dealerSynergy,
+            dealerPoker         : dealerEval            .pokerLabel
         };
 
         casinoSynGuestState     = null;
@@ -892,26 +1165,21 @@ async function runSynergyAction(subAction) {
     const bet       = currentUser ? Math.max(1, rawBet) : Math.min(1000, Math.max(1, rawBet));
 
     if (subAction === "START") {
-        if (getOwnedCollectionKeys().length < 56) {
-            showAlertModal("You need at least 56 cards in your collection to play Synergy", "Synergy");
-            return;
-        }
-
         if (currentUser) {
             const remSyn = getRemainingDailyCasinoBet("SYNERGY");
 
             if (remSyn < 1) {
-                showAlertModal("Reached daily bet limit", "Synergy");
+                showAlertModal("Reached daily bet limit", "Deck War");
                 return;
             }
 
             if (bet > remSyn) {
-                showAlertModal(`Exceeds daily bet limit (${remSyn.toLocaleString()} Stars remaining)`, "Synergy");
+                showAlertModal(`Exceeds daily bet limit (${remSyn.toLocaleString()} Stars remaining)`, "Deck War");
                 return;
             }
 
             if (stars < bet) {
-                showAlertModal("Not enough stars", "Synergy");
+                showAlertModal("Not enough stars", "Deck War");
                 return;
             }
         }
@@ -930,7 +1198,7 @@ async function runSynergyAction(subAction) {
             const payload = subAction === "START"
                 ? {action: "CASINO_SYNERGY", subAction: "START", bet}
                 : subAction === "SWAP"
-                    ? {action: "CASINO_SYNERGY", subAction: "SWAP", removeKey: casinoSynSelectedKey}
+                    ? {action: "CASINO_SYNERGY", subAction: "SWAP", removeSlot: casinoSynSelectedKey}
                     : {action: "CASINO_SYNERGY", subAction: "FINISH"};
 
             const res = await sendGachaAction(payload);
@@ -938,12 +1206,11 @@ async function runSynergyAction(subAction) {
         }
 
         if (nextGame) {
-            if (subAction === "FINISH" && Array.isArray(nextGame.dealerHand) && nextGame.dealerHand.length > 0) {
-                const totalCards    = nextGame.dealerHand.length;
-                const bottomStart   = Math.max(0, totalCards - 7);
-                const revealed      = new Set();
+            if (subAction === "SWAP" && nextGame.swappedInSlot) casinoSynSelectedKey = nextGame.swappedInSlot;
 
-                for (let i = bottomStart; i < totalCards; i++) revealed.add(i);
+            if (subAction === "FINISH" && Array.isArray(nextGame.dealerHand) && nextGame.dealerHand.length > 7) {
+                const totalCards    = nextGame.dealerHand.length;
+                const revealed      = new Set([0, 1, 2, 3, 4, 5, 6]);
 
                 casinoSynState = {
                     ...nextGame,
@@ -954,15 +1221,14 @@ async function runSynergyAction(subAction) {
 
                 renderSynergyUI();
 
-                for (let idx = totalCards - 1; idx >= 0; idx--) {
-                    if (revealed.has(idx)) continue;
+                for (let idx = 7; idx < totalCards; idx++) {
                     await casinoSleep(1000);
                     revealed.add(idx);
 
                     casinoSynState = {
                         ...nextGame,
                         status                  : "REVEALING",
-                        revealing               : idx > 0,
+                        revealing               : idx < totalCards - 1,
                         revealedDealerIndices   : Array.from(revealed)
                     };
 
@@ -1792,7 +2058,7 @@ document.getElementById("casino-game-select")?.addEventListener("change", (e) =>
     const hasRules      = Boolean(CASINO_RULES_TEXT[val]);
 
     const labels = {
-        SYNERGY     : "Synergy",
+        SYNERGY     : "Deck War",
         ROULETTE    : "Roulette",
         FX          : "Forex"
     };
@@ -1877,11 +2143,11 @@ document.getElementById("syn-finish-btn")?. addEventListener("click", () => runS
 document.getElementById("syn-player-cards")?.addEventListener("click", (e) => {
     if (casinoBusy || casinoSynState?.status !== "ACTIVE") return;
 
-    const cardBtn = e.target.closest("[data-syn-hand-key]");
+    const cardBtn = e.target.closest("[data-syn-hand-slot]");
     if (!cardBtn) return;
 
-    const key = cardBtn.getAttribute("data-syn-hand-key");
-    casinoSynSelectedKey = casinoSynSelectedKey === key ? null : key;
+    const slotId = cardBtn.getAttribute("data-syn-hand-slot");
+    casinoSynSelectedKey = casinoSynSelectedKey === slotId ? null : slotId;
 
     renderSynergyUI();
 });

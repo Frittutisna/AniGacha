@@ -1,10 +1,11 @@
-# AniGacha v0.d.2-rc
+# AniGacha v0.d.3-rc
 
 **AniGacha** is an anime character gacha website with AMQ, Casino, and Tabi side-games built with static client-side hydration, a full in-memory guest simulation mode, and a server-authoritative Supabase Edge Function backed by Discord OAuth and AniList GraphQL integration
 
 ## Changelogs
 1. Improved Tabi performance
 2. Improved Quiz performance
+3. Changed Synergy to Deck War
 
 ## Table of Contents
 
@@ -87,7 +88,7 @@
         </tr>
         <tr>
             <td><code>12-casino.js</code></td>
-            <td>Implements <strong>Blackjack</strong>, <strong>Synergy</strong>, <strong>Roulette</strong>, and <strong>Forex</strong> mini-games with daily bet caps and active recovery across page reloads</td>
+            <td>Implements <strong>Blackjack</strong>, <strong>Deck War</strong>, <strong>Roulette</strong>, and <strong>Forex</strong> mini-games with daily bet caps and active recovery across page reloads</td>
         </tr>
         <tr>
             <td><code>13-tabi.js</code></td>
@@ -664,15 +665,35 @@ Casino lets signed-in users wager ★ across **4** games, each governed by a sep
   * **Natural Blackjack**: Evaluated immediately after the initial 2-card deal. Player natural wins **3:2**, double natural pushes, and dealer natural loses
   * **Dealer and Resolution**: After the player stands without busting, the dealer draws until reaching **17+**. Winning hands pay **1:1**, ties pushes, and losses/busts forfeit the bet
 
-### Synergy
+### Deck War
 
-* **Eligibility and Deal**: Requires **56+** owned characters. The player draws **7** random owned cards while the dealer draws **14** cards: **7** matching the rarity tiers and duplicate levels of the player's initial hand, then **7** Level 0 cards drawn randomly up to the player's highest initial rarity
-* **Swap**: Before finishing, the player may replace cards one at a time with random unheld cards from their collection. The $k$-th swap costs $5k$ points, accumulating a total swap penalty:
+* **Deck and House**: Uses the **56-card** Deck Collection; empty player slots are dealt as unskinned playing cards with no Card Synergy, but still count toward Poker Synergy. The House drafts a 56-card deck with curation strength scaled to the player's Total Deck Synergy and mirrors the player's duplicate level slot-by-slot
+* **Deal and Visibility**: The player is dealt **7** unique cards and the House is dealt **8** unique cards, both ordered ascending by card rank. Before swapping, the House reveals its **7** lowest-rank cards along with their current synergy value and Poker hand, keeping its highest-rank card hidden
+* **Swap**: Before finishing, the player may swap cards one at a time from the remaining cards in their 56-card deck; swapped-out cards are discarded for the round. The $k$-th swap costs $5k$ points, accumulating a total swap penalty:
 
 $$C_{\text{swap}} = \sum_{k=1}^{n_{\text{swaps}}} 5k = \frac{5 \cdot n_{\text{swaps}}(n_{\text{swaps}} + 1)}{2}$$
 
-* **Hand Synergy ($S_{\text{hand}}$)**: Evaluated using the [Deck Synergy](#synergy) **Suit** scope parameters across all **7** player cards ($N_{\max} = 7$) and the dealer's top **10** rarity-sorted cards ($N_{\max} = 10$)
-* **Resolution**: The player's **Net Synergy** $S_{\text{net}} = S_{\text{player}} - C_{\text{swap}}$ is compared against $S_{\text{dealer}}$. Strictly higher **Net Synergy** ($S_{\text{net}} > S_{\text{dealer}}$) pays **1:1**; dealer wins ties
+* **Scoring ($S_{\text{hand}}$)**: Combines **Total** [Deck Synergy](#synergy) (with $0.5\times$ Card Power) and **Poker Synergy** (best 5-card subset, with Jokers acting as wildcards):
+
+    <table>
+        <tr>
+            <th>Hand</th>
+            <th>Points</th>
+        </tr>
+        <tr><td>Five of a Kind</td><td>500</td></tr>
+        <tr><td>Royal Flush</td><td>400</td></tr>
+        <tr><td>Straight Flush</td><td>250</td></tr>
+        <tr><td>Four of a Kind</td><td>200</td></tr>
+        <tr><td>Full House</td><td>125</td></tr>
+        <tr><td>Flush</td><td>100</td></tr>
+        <tr><td>Straight</td><td>75</td></tr>
+        <tr><td>Three of a Kind</td><td>50</td></tr>
+        <tr><td>Two Pair</td><td>30</td></tr>
+        <tr><td>One Pair</td><td>15</td></tr>
+        <tr><td>High Card</td><td>0</td></tr>
+    </table>
+
+* **Resolution**: After the player finishes, the House reveals its hidden card and compares $S_{\text{net}} = S_{\text{player}} - C_{\text{swap}}$ against $S_{\text{house}}$. Strictly higher net score pays **1:1**, ties **push**, and losses forfeit the bet
 
 ### Roulette
 
