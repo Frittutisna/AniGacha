@@ -27,7 +27,7 @@ const FX_PAIR_META = {
     "TRY/JPY": {decimals: 4, desc: "Carry yield on Longs, chaotic slides, violent spikes"}
 };
 
-const SYNERGY_DEALER_FACTOR   = 2;
+const DW_HOUSE_EXTRA_CARDS    = 3;
 const SYNERGY_SWAP_STEP       = 5;
 const CASINO_DAILY_BET_CAP    = 1000;
 
@@ -477,12 +477,11 @@ async function runBlackjackAction(subAction) {
 
 const CASINO_RULES_TEXT = {
     BLACKJACK   : "Uses your Deck Collection/basic cards for empty slots\nJokers are worth 0 and never bust\nDealer stands on ≥17s\n2-card Blackjack pays 3:2",
-    SYNERGY     : `Uses your 56-card Deck Collection; empty slots are unskinned for both sides\nYou draw 7 cards; Dealer draws 8 from an adaptive deck\nDealer reveals its 7 lowest-rank cards and synergy\nSwap cost increases by ${SYNERGY_SWAP_STEP} per-slot; swapped cards are discarded\nScores Card Synergy + best 5-card Poker Synergy (Jokers are wilds)\nHigher net score wins 1:1; ties push`,
+    SYNERGY     : `Uses your 56-card Deck Collection; empty slots are unskinned for both sides\nYou draw 7 cards; Dealer draws ${7 + DW_HOUSE_EXTRA_CARDS} from an adaptive deck\nDealer reveals its 7 lowest-rank cards and synergy\nSwap cost increases by ${SYNERGY_SWAP_STEP} per-slot; swapped cards are discarded\nScores Card Synergy + best 5-card Poker Synergy (Jokers are wilds)\nHigher net score wins 1:1; ties push`,
     ROULETTE    : "Single-zero European wheel (0-36)\nRed/Black: 18 pockets, pays 1:1\nGreen/Numbers (1-6): 1 pocket, pays 35:1",
     FX          : "Compressed 5-minute FX chart (60 5-second candles)\nBlue = Bullish, Red = Bearish\nLoss-cut triggers at ≤15% equity\nTake-Profit auto-closes at 4x margin\nAdditional orders in a session must match your initial direction\nSettle anytime before 05:00 or hold until market close"
 };
 
-const DW_HOUSE_EXTRA_CARDS  = 1;
 const DW_RANK_ORDER         = Object.fromEntries(DECK_RANKS.map((r, i) => [r, 14 - i]));
 const DW_SUIT_ORDER         = {Clubs: 0, Diamonds: 1, Hearts: 2, Spades: 3};
 const DW_RANK_NUM           = {"2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, J: 11, Q: 12, K: 13, A: 14};
@@ -825,9 +824,6 @@ function renderSynergyUI() {
         return;
     }
 
-    dealerWrap.className = "grid grid-cols-4 sm:grid-cols-8 gap-1.5 min-h-[8.5rem] items-center";
-    playerWrap.className = "grid grid-cols-4 sm:grid-cols-7 gap-1.5 min-h-[8.5rem] items-center";
-
     const {
         status, bet, payout,
         playerHand              = [],
@@ -848,6 +844,9 @@ function renderSynergyUI() {
         dealerPoker             = ""
     } = casinoSynState;
 
+    dealerWrap.className = "flex flex-col gap-1.5 min-h-[8.5rem]";
+    playerWrap.className = "grid grid-cols-4 sm:grid-cols-7 gap-1.5 min-h-[8.5rem] items-center";
+
     const canSwapPool = remainingShoe > 0;
     if (isActive && casinoSynSelectedKey && !playerHand.some(c => c.slotId === casinoSynSelectedKey)) casinoSynSelectedKey = null;
 
@@ -855,17 +854,22 @@ function renderSynergyUI() {
     const nextSwapCost  = selectedIdx !== -1 ? ((slotSwapCounts[selectedIdx] || 0) + 1) * SYNERGY_SWAP_STEP : SYNERGY_SWAP_STEP;
 
     if (isActive) {
-        const hiddenHtml            = Array.from({length: Math.max(0, dealerHiddenCount)}, () => renderSynergyCardHTML(null, {hidden: true, isDealer: true})).join("");
-        const visibleHtml           = dealerVisibleHand.map(c => renderSynergyCardHTML(c, {isDealer: true})).join("");
-        dealerWrap.innerHTML        = hiddenHtml + visibleHtml;
+        const extraRowHtml          = dealerHiddenCount > 0 ? `<div class="dw-extra-row">${Array.from({length: Math.max(0, dealerHiddenCount)}, () => renderSynergyCardHTML(null, {hidden: true, isDealer: true})).join("")}</div>` : "";
+        const baseRowHtml           = `<div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5 items-center">${dealerVisibleHand.map(c => renderSynergyCardHTML(c, {isDealer: true})).join("")}</div>`;
+        dealerWrap.innerHTML        = extraRowHtml + baseRowHtml;
         dealerScoreEl.textContent   = dealerVisibleSynergy != null ? `${dealerVisibleSynergy.toLocaleString()}+?${dealerVisiblePoker ? ` (${dealerVisiblePoker})` : ""}` : "?";
     } else {
-        const revealedSet = Array.isArray(revealedDealerIndices) ? new Set(revealedDealerIndices) : new Set(dealerHand.map((_, idx) => idx));
+        const revealedSet   = Array.isArray(revealedDealerIndices) ? new Set(revealedDealerIndices) : new Set(dealerHand.map((_, idx) => idx));
+        const extraCount    = Math.max(0, dealerHand.length - 7);
 
-        dealerWrap.innerHTML = dealerHand.map((c, idx) => renderSynergyCardHTML(revealedSet.has(idx) ? c : null, {
+        const renderIdxCard = (c, idx) => renderSynergyCardHTML(revealedSet.has(idx) ? c : null, {
             hidden      : !revealedSet.has(idx),
             isDealer    : true
-        })).join("");
+        });
+
+        const extraRowHtml      = extraCount > 0 ? `<div class="dw-extra-row">${dealerHand.slice(0, extraCount).map((c, idx) => renderIdxCard(c, idx)).join("")}</div>` : "";
+        const baseRowHtml       = `<div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5 items-center">${dealerHand.slice(extraCount).map((c, i) => renderIdxCard(c, extraCount + i)).join("")}</div>`;
+        dealerWrap.innerHTML    = extraRowHtml + baseRowHtml;
 
         if (revealing || revealedSet.size < dealerHand.length) {
             const revealedEntries   = dealerHand.filter((_, idx) => revealedSet.has(idx));

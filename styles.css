@@ -317,3 +317,13 @@ html.dark .dark\:text-slate-400                 {color: #8b92a1 !important}
     will-change : transform;
     animation   : quizTextSwipe var(--quiz-swipe-dur, 6s) ease-in-out 1 forwards;
 }
+
+.dw-extra-row {
+    display         : flex;
+    flex-wrap       : wrap;
+    justify-content : center;
+    gap             : 0.375rem
+}
+
+.dw-extra-row > *                               {width: calc((100% - 1.125rem)  / 4)}
+@media (min-width: 640px) {.dw-extra-row > *    {width: calc((100% - 2.25rem)   / 7)}}

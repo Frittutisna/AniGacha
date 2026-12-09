@@ -1432,7 +1432,7 @@ serve(async (req) => {
             throw new Error("Invalid Forex action");
         } else if (action === "CASINO_SYNERGY") {
             const SWAP_STEP         = 5;
-            const HOUSE_EXTRA_CARDS = 1;
+            const HOUSE_EXTRA_CARDS = 3;
             const DW_SUITS          = ["Spades", "Hearts", "Diamonds", "Clubs"];
             const DW_RANKS          = ["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
             const DW_RANK_ORDER     = Object.fromEntries(DW_RANKS.map((r, i) => [r, 14 - i]));
