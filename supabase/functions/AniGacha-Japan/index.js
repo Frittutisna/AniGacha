@@ -1742,35 +1742,53 @@ serve(async (req) => {
                 return pairs;
             })();
 
-            const firstAlpha = (str) => {
-                const m = String(str || "").trim().match(/[A-Za-z]/);
-                return m ? m[0].toUpperCase() : null;
+            const firstAlphaCode = (str) => {
+                for (let i = 0; i < str.length; i++) {
+                    const code = str.charCodeAt(i);
+
+                    if (code >= 65 && code <= 90)   return code;
+                    if (code >= 97 && code <= 122)  return code - 32;
+                }
+
+                return 0;
             };
 
-            const lastAlpha = (str) => {
-                const m = String(str || "").trim().match(/[A-Za-z](?=[^A-Za-z]*$)/);
-                return m ? m[0].toUpperCase() : null;
+            const lastAlphaCode = (str) => {
+                for (let i = str.length - 1; i >= 0; i--) {
+                    const code = str.charCodeAt(i);
+
+                    if (code >= 65 && code <= 90)   return code;
+                    if (code >= 97 && code <= 122)  return code - 32;
+                }
+
+                return 0;
             };
 
             const checkSingleLexPart = (str, part) => {
-                const words = str.split(/\s+/).filter(Boolean);
-
                 switch (part.type) {
-                    case "ONE_WORD"         : return words.length ===   1;
-                    case "TWO_WORDS"        : return words.length ===   2;
-                    case "THREE_WORDS"      : return words.length ===   3;
-                    case "FOUR_WORDS"       : return words.length ===   4;
-                    case "FIVE_PLUS_WORDS"  : return words.length >=    5;
-                    case "ALLITERATION"     : return words.length >=    2                   && firstAlpha(words[0]) !== null && firstAlpha(words[0]) === firstAlpha(words[words.length - 1]);
-                    case "DOUBLE_LETTER"    : return /([A-Za-z])\1/i    .test(str);
-                    case "STARTS_WITH"      : return firstAlpha (str) === part.val;
-                    case "ENDS_WITH"        : return lastAlpha  (str) === part.val;
-                    case "STARTS_ENDS"      : return firstAlpha (str) === part.val          && lastAlpha(str) === part.val2;
+                    case "ONE_WORD"         : return str.split(/\s+/).filter(Boolean).length === 1;
+                    case "TWO_WORDS"        : return str.split(/\s+/).filter(Boolean).length === 2;
+                    case "THREE_WORDS"      : return str.split(/\s+/).filter(Boolean).length === 3;
+                    case "FOUR_WORDS"       : return str.split(/\s+/).filter(Boolean).length === 4;
+                    case "FIVE_PLUS_WORDS"  : return str.split(/\s+/).filter(Boolean).length >=  5;
+
+                    case "ALLITERATION"     : {
+                        const words = str.split(/\s+/).filter(Boolean);
+                        if (words.length < 2) return false;
+
+                        const f0 = firstAlphaCode(words[0]);
+                        return f0 !== 0 && f0 === firstAlphaCode(words[words.length - 1]);
+                    }
+
+                    case "DOUBLE_LETTER"    : return /([A-Za-z])\1/i.test(str);
+                    case "STARTS_WITH"      : return firstAlphaCode(str) === part.val.charCodeAt(0);
+                    case "ENDS_WITH"        : return lastAlphaCode (str) === part.val.charCodeAt(0);
+                    case "STARTS_ENDS"      : return firstAlphaCode(str) === part.val.charCodeAt(0) && lastAlphaCode(str) === part.val2.charCodeAt(0);
                     case "HAS_LETTER"       : return str.toUpperCase().includes(part.val);
-                    case "HAS_LETTERS"      : return str.toUpperCase().includes(part.val)   && str.toUpperCase().includes(part.val2);
+                    case "HAS_LETTERS"      : {const u = str.toUpperCase(); return u.includes(part.val) && u.includes(part.val2)}
                     case "HAS_SUBSTRING"    : return str.toUpperCase().includes(part.val);
-                    case "HAS_NUMBER"       : return /\d/               .test(str);
-                    case "HAS_PUNCTUATION"  : return /[^\p{L}\p{N}\s]/u .test(str);
+                    case "HAS_NUMBER"       : return /\d/.test(str);
+                    case "HAS_PUNCTUATION"  : return /[^\p{L}\p{N}\s]/u.test(str);
                     default                 : return false;
                 }
             };
@@ -1784,27 +1802,62 @@ serve(async (req) => {
             };
 
             const checkLexicalRule = (rawStrings, lexParts) => {
-                const strings = (rawStrings || []).filter(Boolean).map(s => String(s).trim());
-                if (!strings.length || !Array.isArray(lexParts) || !lexParts.length) return false;
-                return strings.some(str => lexParts.every(part => checkSingleLexPart(str, part)));
+                if (!rawStrings || !Array.isArray(lexParts) || !lexParts.length) return false;
+
+                for (let i = 0; i < rawStrings.length; i++) {
+                    const raw = rawStrings[i];
+                    if (!raw) continue;
+
+                    const str = String(raw).trim();
+                    if (!str) continue;
+
+                    let ok = true;
+
+                    for (let j = 0; j < lexParts.length; j++) {
+                        if (!checkSingleLexPart(str, lexParts[j])) {
+                            ok = false;
+                            break;
+                        }
+                    }
+
+                    if (ok) return true;
+                }
+
+                return false;
             };
 
             const hasGenre = (target, g) => Array.isArray(target.genres) ? target.genres.includes(g) : Boolean(target.genres?.has?.(g));
 
             const checkPromptRule = (prompt, target, idxSetItem) => {
-                const targetStrings = prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english];
+                const rule = prompt.rule;
 
-                if (prompt.rule === "GENRE")                                                                                                    return hasGenre(target, prompt.value);
-                if (prompt.rule === "SOURCE")                                                                                                   return target.source === prompt.value;
-                if (["ERA", "STUDIO", "FRANCHISE", "TAG"].includes(prompt.rule))                                                                return Boolean(prompt.idxs?.has(idxSetItem));
-                if (["INT_GENRE_ERA", "INT_GENRE_STUDIO", "INT_GENRE_FRANCHISE", "INT_GENRE_TAG"]                       .includes(prompt.rule)) return hasGenre(target, prompt.genre)           && Boolean(prompt.idxs?.has(idxSetItem));
-                if (prompt.rule === "INT_GENRE_SOURCE")                                                                                         return hasGenre(target, prompt.genre)           && target.source === prompt.source;
-                if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_TAG"]                                           .includes(prompt.rule)) return target.source === prompt.source          && Boolean(prompt.idxs?.has(idxSetItem));
-                if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_ERA_TAG", "INT_STUDIO_FRANCHISE", "INT_STUDIO_TAG"]    .includes(prompt.rule)) return Boolean(prompt.idxsA?.has(idxSetItem))   && Boolean(prompt.idxsB?.has(idxSetItem));
-                if (prompt.rule === "INT_LEX_GENRE")                                                                                            return hasGenre(target, prompt.genre)           && checkLexicalRule(targetStrings, prompt.lexParts);
-                if (prompt.rule === "INT_LEX_SOURCE")                                                                                           return target.source === prompt.source          && checkLexicalRule(targetStrings, prompt.lexParts);
-                if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE", "INT_LEX_TAG"]                               .includes(prompt.rule)) return Boolean(prompt.idxs?.has(idxSetItem))    && checkLexicalRule(targetStrings, prompt.lexParts);
-                if (prompt.rule === "LEX" || prompt.rule === "LEX_COMBO")                                                                       return checkLexicalRule(targetStrings, prompt.lexParts);
+                if (rule === "GENRE")                   return hasGenre(target, prompt.value);
+                if (rule === "SOURCE")                  return target.source === prompt.value;
+                if (rule === "ERA"                  ||
+                    rule === "STUDIO"               ||
+                    rule === "FRANCHISE"            ||
+                    rule === "TAG")                     return Boolean(prompt.idxs?.has(idxSetItem));
+                if (rule === "INT_GENRE_ERA"        ||
+                    rule === "INT_GENRE_STUDIO"     ||
+                    rule === "INT_GENRE_FRANCHISE"  ||
+                    rule === "INT_GENRE_TAG")           return Boolean(prompt.idxs?.has(idxSetItem))    &&  hasGenre(target, prompt.genre);
+                if (rule === "INT_GENRE_SOURCE")        return target.source === prompt.source          &&  hasGenre(target, prompt.genre);
+                if (rule === "INT_SOURCE_ERA"       ||
+                    rule === "INT_SOURCE_STUDIO"    ||
+                    rule === "INT_SOURCE_TAG")          return target.source === prompt.source          &&  Boolean(prompt.idxs?.has(idxSetItem));
+                if (rule === "INT_ERA_STUDIO"       ||
+                    rule === "INT_ERA_FRANCHISE"    ||
+                    rule === "INT_ERA_TAG"          ||
+                    rule === "INT_STUDIO_FRANCHISE" ||
+                    rule === "INT_STUDIO_TAG")          return Boolean(prompt.idxsA?.has(idxSetItem))   &&  Boolean(prompt.idxsB?.has(idxSetItem));
+                if (rule === "INT_LEX_GENRE")           return hasGenre(target, prompt.genre)           &&  checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
+                if (rule === "INT_LEX_SOURCE")          return target.source === prompt.source          &&  checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
+                if (rule === "INT_LEX_ERA"          ||
+                    rule === "INT_LEX_STUDIO"       ||
+                    rule === "INT_LEX_FRANCHISE"    ||
+                    rule === "INT_LEX_TAG")             return Boolean(prompt.idxs?.has(idxSetItem))    &&  checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
+                if (rule === "LEX"                  ||
+                    rule === "LEX_COMBO")               return                                              checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
 
                 return false;
             };
@@ -1860,7 +1913,26 @@ serve(async (req) => {
                 };
 
                 if (prompt.kind === "PERSON") {
-                    const totalChars = gameData.charList.length;
+                    const totalChars    = gameData.charList.length;
+                    const iterIdxs      = (prompt.idxsA && prompt.idxsB) ? (prompt.idxsA.size <= prompt.idxsB.size ? prompt.idxsA : prompt.idxsB) : prompt.idxs;
+
+                    if (iterIdxs) {
+                        if (iterIdxs.size < cfg.maxStep * minPerTier) return false;
+
+                        for (const charIdx of iterIdxs) {
+                            const row = gameData.charList[charIdx];
+                            if (!row) continue;
+
+                            const c = gameData.charMap.get(row[0]);
+
+                            if (c && checkPromptRule(prompt, c, charIdx)) {
+                                const tier = getMovementTier(charIdx, totalChars, cfg.maxStep, "PERSON");
+                                if (recordTier(tier)) return true;
+                            }
+                        }
+
+                        return false;
+                    }
 
                     for (const c of gameData.charMap.values()) {
                         if (checkPromptRule(prompt, c, c.charIdx)) {

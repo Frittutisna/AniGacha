@@ -93,11 +93,13 @@ const TIME_LIMIT                = 30;
 const EXTRA_TIME_BONUS          = 15;
 const TABI_SUG_BATCH_SIZE       = 50;
 const tabiExpandedQuestionLogs  = new Set();
+const tabiPromptsCacheMap       = new Map();
 let tabiState                   = null;
 let tabiTrainingState           = null;
 let tabiWeeklyState             = null;
 let tabiAnimeCatalog            = [];
-let tabiPromptsCache            = {key: null, prompts: []};
+let tabiPrewarmHandle           = null;
+let tabiPrewarmUsingIdle        = false;
 let tabiBusy                    = false;
 let tabiSyncQueue               = Promise.resolve();
 let tabiPendingSyncs            = 0;
@@ -184,35 +186,33 @@ const TABI_ERA_LABELS = {
 
 function tabiFormatEra(title) {return TABI_ERA_LABELS[title] || `${title}`}
 
-let tabiAnimeMap    = new Map();
-let tabiWarmPromise = null;
+const tabiTierTableCache    = new Map();
+let tabiAnimeMap            = new Map();
+let tabiWarmPromise         = null;
+let tabiCharsByNormName     = null;
+let tabiAnimesByNormTitle   = null;
 
 function tabiBuildAnimeCatalog() {
     if (tabiAnimeCatalog.length > 0 || !characterPool.length) return;
     const byAnime = new Map();
 
     for (let i = 0; i < characterPool.length; i++) {
-        const c = characterPool[i];
+        const c     = characterPool[i];
+        c._tabiIdx  = i;
+
         if (!c.animeId) continue;
 
-        let entry = byAnime.get(c.animeId);
-
-        if (!entry) {
-            entry = {
-                animeId         : c.animeId,
-                romaji          : c.animeRomaji     || c.animeEnglish   || `Anime #${c.animeId}`,
-                english         : c.animeEnglish    || c.animeRomaji    || `Anime #${c.animeId}`,
-                animeYear       : c.animeYear       ?? null,
-                genres          : c.genres  instanceof Set ? c.genres   : new Set(c.genres  || []),
-                studios         : c.studios instanceof Set ? c.studios  : new Set(c.studios || []),
-                source          : c.source,
-                animeCount      : Number(c.animeCount) || 0,
-                animeRankIdx    : 0,
-                charKeys        : new Set([c.uniqueKey])
-            };
-
-            byAnime.set(c.animeId, entry);
-        } else entry.charKeys.add(c.uniqueKey);
+        if (!byAnime.has(c.animeId)) byAnime.set(c.animeId, {
+            animeId         : c.animeId,
+            romaji          : c.animeRomaji     || c.animeEnglish   || `Anime #${c.animeId}`,
+            english         : c.animeEnglish    || c.animeRomaji    || `Anime #${c.animeId}`,
+            animeYear       : c.animeYear       ?? null,
+            genres          : c.genres  instanceof Set ? c.genres   : new Set(c.genres  || []),
+            studios         : c.studios instanceof Set ? c.studios  : new Set(c.studios || []),
+            source          : c.source,
+            animeCount      : Number(c.animeCount) || 0,
+            animeRankIdx    : 0
+        });
     }
 
     tabiAnimeCatalog    = Array.from(byAnime.values()).sort((a, b) => (b.animeCount - a.animeCount) || a.animeId.localeCompare(b.animeId));
@@ -224,6 +224,11 @@ function tabiBuildAnimeCatalog() {
 
         tabiAnimeMap.set(entry.animeId, entry);
     }
+
+    tabiCharsByNormName     = null;
+    tabiAnimesByNormTitle   = null;
+
+    tabiTierTableCache.clear();
 }
 
 function tabiKeysToAnimeSet(keys, cacheProp, p) {
@@ -270,35 +275,212 @@ const TABI_LEX_COMBO_PAIRS = (() => {
     return pairs;
 })();
 
+const TABI_LEX_FLAG_ALLIT   = 1;
+const TABI_LEX_FLAG_DBL     = 2;
+const TABI_LEX_FLAG_NUM     = 4;
+const TABI_LEX_FLAG_PUNCT   = 8;
+
+function tabiFirstAlphaCode(str) {
+    for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+
+        if (code >= 65 && code <= 90)   return code;
+        if (code >= 97 && code <= 122)  return code - 32;
+    }
+
+    return 0;
+}
+
+function tabiLastAlphaCode(str) {
+    for (let i = str.length - 1; i >= 0; i--) {
+        const code = str.charCodeAt(i);
+
+        if (code >= 65 && code <= 90)   return code;
+        if (code >= 97 && code <= 122)  return code - 32;
+    }
+
+    return 0;
+}
+
 function tabiFirstAlpha(str) {
-    const m = String(str || "").trim().match(/[A-Za-z]/);
-    return m ? m[0].toUpperCase() : null;
+    const code = tabiFirstAlphaCode(String(str || ""));
+    return code ? String.fromCharCode(code) : null;
 }
 
 function tabiLastAlpha(str) {
-    const m = String(str || "").trim().match(/[A-Za-z](?=[^A-Za-z]*$)/);
-    return m ? m[0].toUpperCase() : null;
+    const code = tabiLastAlphaCode(String(str || ""));
+    return code ? String.fromCharCode(code) : null;
+}
+
+function tabiComputeLexMeta(str) {
+    const words = str.split(/\s+/).filter(Boolean);
+    const wc    = words.length;
+    let flags   = 0;
+
+    if (wc >= 2) {
+        const f0 = tabiFirstAlphaCode(words[0]);
+        if (f0 !== 0 && f0 === tabiFirstAlphaCode(words[wc - 1])) flags |= TABI_LEX_FLAG_ALLIT;
+    }
+
+    if (/([A-Za-z])\1/i.test(str))      flags |= TABI_LEX_FLAG_DBL;
+    if (/\d/.test(str))                 flags |= TABI_LEX_FLAG_NUM;
+    if (/[^\p{L}\p{N}\s]/u.test(str))   flags |= TABI_LEX_FLAG_PUNCT;
+
+    const upper = str.toUpperCase();
+    let mask    = 0;
+
+    for (let i = 0; i < upper.length; i++) {
+        const code = upper.charCodeAt(i);
+        if (code >= 65 && code <= 90) mask |= (1 << (code - 65));
+    }
+
+    return {wc, flags, first: tabiFirstAlphaCode(str), last: tabiLastAlphaCode(str), mask, upper};
+}
+
+function tabiGetCharLexMeta(c) {
+    if (c._tabiLexMeta) return c._tabiLexMeta;
+
+    const trimmed = String(c.name || "").trim();
+    if (!trimmed) return (c._tabiLexMeta = []);
+
+    const words = trimmed.split(/\s+/);
+    const m1    = tabiComputeLexMeta(trimmed);
+
+    if (words.length === 2) {
+        const swapped   = `${words[1]} ${words[0]}`;
+        const m2        = {
+            wc      : m1.wc,
+            flags   : m1.flags,
+            first   : tabiFirstAlphaCode    (swapped),
+            last    : tabiLastAlphaCode     (swapped),
+            mask    : m1.mask,
+            upper   : swapped.toUpperCase   ()
+        };
+
+        return (c._tabiLexMeta = [m1, m2]);
+    }
+
+    return (c._tabiLexMeta = [m1]);
+}
+
+function tabiGetAnimeLexMeta(a) {
+    if (a._tabiLexMeta) return a._tabiLexMeta;
+
+    const r     = String(a.romaji   || "").trim();
+    const e     = String(a.english  || "").trim();
+    const metas = [];
+
+    if (r)              metas.push(tabiComputeLexMeta(r));
+    if (e && e !== r)   metas.push(tabiComputeLexMeta(e));
+
+    return (a._tabiLexMeta = metas);
+}
+
+function tabiCompileLexPart(part) {
+    switch (part.type) {
+        case "ONE_WORD"         : return (m) => m.wc ===    1;
+        case "TWO_WORDS"        : return (m) => m.wc ===    2;
+        case "THREE_WORDS"      : return (m) => m.wc ===    3;
+        case "FOUR_WORDS"       : return (m) => m.wc ===    4;
+        case "FIVE_PLUS_WORDS"  : return (m) => m.wc >=     5;
+        case "ALLITERATION"     : return (m) => (m.flags & TABI_LEX_FLAG_ALLIT) !== 0;
+        case "DOUBLE_LETTER"    : return (m) => (m.flags & TABI_LEX_FLAG_DBL)   !== 0;
+        case "HAS_NUMBER"       : return (m) => (m.flags & TABI_LEX_FLAG_NUM)   !== 0;
+        case "HAS_PUNCTUATION"  : return (m) => (m.flags & TABI_LEX_FLAG_PUNCT) !== 0;
+        case "STARTS_WITH"      : {const c      = part.val.charCodeAt(0);                                                       return (m) => m.first           === c}
+        case "ENDS_WITH"        : {const c      = part.val.charCodeAt(0);                                                       return (m) => m.last            === c}
+        case "STARTS_ENDS"      : {const c1     = part.val.charCodeAt(0), c2 = part.val2.charCodeAt(0);                         return (m) => m.first           === c1 && m.last === c2}
+        case "HAS_LETTER"       : {const bit    = 1 << (part.val.charCodeAt(0) - 65);                                           return (m) => (m.mask & bit)    !== 0}
+        case "HAS_LETTERS"      : {const bits   = (1 << (part.val.charCodeAt(0) - 65)) | (1 << (part.val2.charCodeAt(0) - 65)); return (m) => (m.mask & bits)   === bits}
+
+        case "HAS_SUBSTRING": {
+            const sub   = part.val;
+            let bits    = 0;
+
+            for (let i = 0; i < sub.length; i++) {
+                const code = sub.charCodeAt(i);
+                if (code >= 65 && code <= 90) bits |= (1 << (code - 65));
+            }
+
+            return (m) => (m.mask & bits) === bits && m.upper.includes(sub);
+        }
+
+        default: return () => false;
+    }
+}
+
+function tabiCompileLexMatcher(lexParts) {
+    if (!Array.isArray(lexParts) || !lexParts.length) return () => false;
+
+    if (lexParts.length === 1) {
+        const fn0 = tabiCompileLexPart(lexParts[0]);
+
+        return (metas) => {
+            for (let i = 0; i < metas.length; i++) if (fn0(metas[i])) return true;
+            return false;
+        };
+    }
+
+    if (lexParts.length === 2) {
+        const fn0 = tabiCompileLexPart(lexParts[0]);
+        const fn1 = tabiCompileLexPart(lexParts[1]);
+
+        return (metas) => {
+            for (let i = 0; i < metas.length; i++) {
+                const m = metas[i];
+                if (fn0(m) && fn1(m)) return true;
+            }
+
+            return false;
+        };
+    }
+
+    const fns = lexParts.map(tabiCompileLexPart);
+
+    return (metas) => {
+        for (let i = 0; i < metas.length; i++) {
+            const m     = metas[i];
+            let allOk   = true;
+
+            for (let j = 0; j < fns.length; j++) {
+                if (!fns[j](m)) {
+                    allOk = false;
+                    break;
+                }
+            }
+
+            if (allOk) return true;
+        }
+
+        return false;
+    };
 }
 
 function tabiCheckSingleLexPart(str, part) {
-    const words = str.split(/\s+/).filter(Boolean);
-
     switch (part.type) {
-        case "ONE_WORD"         : return words.length ===   1;
-        case "TWO_WORDS"        : return words.length ===   2;
-        case "THREE_WORDS"      : return words.length ===   3;
-        case "FOUR_WORDS"       : return words.length ===   4;
-        case "FIVE_PLUS_WORDS"  : return words.length >=    5;
-        case "ALLITERATION"     : return words.length >=    2                   && tabiFirstAlpha(words[0]) !== null && tabiFirstAlpha(words[0]) === tabiFirstAlpha(words[words.length - 1]);
-        case "DOUBLE_LETTER"    : return /([A-Za-z])\1/i    .test(str);
-        case "STARTS_WITH"      : return tabiFirstAlpha (str) === part.val;
-        case "ENDS_WITH"        : return tabiLastAlpha  (str) === part.val;
-        case "STARTS_ENDS"      : return tabiFirstAlpha (str) === part.val      && tabiLastAlpha(str) === part.val2;
+        case "ONE_WORD"         : return str.split(/\s+/).filter(Boolean).length ===    1;
+        case "TWO_WORDS"        : return str.split(/\s+/).filter(Boolean).length ===    2;
+        case "THREE_WORDS"      : return str.split(/\s+/).filter(Boolean).length ===    3;
+        case "FOUR_WORDS"       : return str.split(/\s+/).filter(Boolean).length ===    4;
+        case "FIVE_PLUS_WORDS"  : return str.split(/\s+/).filter(Boolean).length >=     5;
+
+        case "ALLITERATION": {
+            const words = str.split(/\s+/).filter(Boolean);
+            if (words.length < 2) return false;
+
+            const f0 = tabiFirstAlphaCode(words[0]);
+            return f0 !== 0 && f0 === tabiFirstAlphaCode(words[words.length - 1]);
+        }
+
+        case "DOUBLE_LETTER"    : return /([A-Za-z])\1/i.test(str);
+        case "STARTS_WITH"      : return tabiFirstAlphaCode(str) === part.val.charCodeAt(0);
+        case "ENDS_WITH"        : return tabiLastAlphaCode (str) === part.val.charCodeAt(0);
+        case "STARTS_ENDS"      : return tabiFirstAlphaCode(str) === part.val.charCodeAt(0) && tabiLastAlphaCode(str) === part.val2.charCodeAt(0);
         case "HAS_LETTER"       : return str.toUpperCase().includes(part.val);
-        case "HAS_LETTERS"      : return str.toUpperCase().includes(part.val)   && str.toUpperCase().includes(part.val2);
+        case "HAS_LETTERS"      : {const u = str.toUpperCase(); return u.includes(part.val) && u.includes(part.val2)}
         case "HAS_SUBSTRING"    : return str.toUpperCase().includes(part.val);
-        case "HAS_NUMBER"       : return /\d/               .test(str);
-        case "HAS_PUNCTUATION"  : return /[^\p{L}\p{N}\s]/u .test(str);
+        case "HAS_NUMBER"       : return /\d/.test(str);
+        case "HAS_PUNCTUATION"  : return /[^\p{L}\p{N}\s]/u.test(str);
         default                 : return false;
     }
 }
@@ -312,53 +494,254 @@ function tabiGetCharacterNameVariants(name) {
 }
 
 function tabiCheckLexicalRule(rawStrings, lexParts) {
-    const strings = (rawStrings || []).filter(Boolean).map(s => String(s).trim());
-    if (!strings.length || !Array.isArray(lexParts) || !lexParts.length) return false;
-    return strings.some(str => lexParts.every(part => tabiCheckSingleLexPart(str, part)));
+    if (!rawStrings || !Array.isArray(lexParts) || !lexParts.length) return false;
+
+    for (let i = 0; i < rawStrings.length; i++) {
+        const raw = rawStrings[i];
+        if (!raw) continue;
+
+        const str   = String(raw).trim();
+        if (!str) continue;
+
+        let ok = true;
+
+        for (let j = 0; j < lexParts.length; j++) {
+            if (!tabiCheckSingleLexPart(str, lexParts[j])) {
+                ok = false;
+                break;
+            }
+        }
+
+        if (ok) return true;
+    }
+
+    return false;
+}
+
+
+function tabiCompilePromptMatcher(p) {
+    if (p._matcher) return p._matcher;
+    let fn;
+
+    if (p.kind === "PERSON") {
+        switch (p.rule) {
+            case "GENRE": {
+                const g = p.value;
+                fn      = (c) => tabiHasGenre(c.genres, g);
+
+                break;
+            }
+
+            case "SOURCE": {
+                const s = p.value;
+                fn      = (c) => c.source === s;
+
+                break;
+            }
+
+            case "ERA":
+            case "STUDIO":
+            case "FRANCHISE": {
+                const ks = p.keys;
+                fn      = (c) => Boolean(ks?.has(c.uniqueKey));
+
+                break;
+            }
+
+            case "INT_GENRE_ERA":
+            case "INT_GENRE_STUDIO":
+            case "INT_GENRE_FRANCHISE": {
+                const g     = p.genre;
+                const ks    = p.keys;
+                fn          = (c) => Boolean(ks?.has(c.uniqueKey)) && tabiHasGenre(c.genres, g);
+
+                break;
+            }
+
+            case "INT_GENRE_SOURCE": {
+                const g = p.genre;
+                const s = p.source;
+                fn      = (c) => c.source === s && tabiHasGenre(c.genres, g);
+
+                break;
+            }
+
+            case "INT_SOURCE_ERA":
+            case "INT_SOURCE_STUDIO": {
+                const s     = p.source;
+                const ks    = p.keys;
+                fn          = (c) => c.source === s && Boolean(ks?.has(c.uniqueKey));
+
+                break;
+            }
+
+            case "INT_ERA_STUDIO":
+            case "INT_ERA_FRANCHISE":
+            case "INT_STUDIO_FRANCHISE": {
+                const ka    = p.keysA;
+                const kb    = p.keysB;
+                fn          = (c) => Boolean(ka?.has(c.uniqueKey)) && Boolean(kb?.has(c.uniqueKey));
+
+                break;
+            }
+
+            case "INT_LEX_GENRE": {
+                const g     = p.genre;
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (c) => tabiHasGenre(c.genres, g) && lm(tabiGetCharLexMeta(c));
+
+                break;
+            }
+
+            case "INT_LEX_SOURCE": {
+                const s     = p.source;
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (c) => c.source === s && lm(tabiGetCharLexMeta(c));
+
+                break;
+            }
+
+            case "INT_LEX_ERA":
+            case "INT_LEX_STUDIO":
+            case "INT_LEX_FRANCHISE": {
+                const ks    = p.keys;
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (c) => Boolean(ks?.has(c.uniqueKey)) && lm(tabiGetCharLexMeta(c));
+
+                break;
+            }
+
+            case "LEX":
+            case "LEX_COMBO": {
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (c) => lm(tabiGetCharLexMeta(c));
+
+                break;
+            }
+
+            default: {
+                fn = () => true;
+                break;
+            }
+        }
+    } else {
+        switch (p.rule) {
+            case "GENRE": {
+                const g = p.value;
+                fn      = (a) => tabiHasGenre(a.genres, g);
+
+                break;
+            }
+
+            case "SOURCE": {
+                const s = p.value;
+                fn      = (a) => a.source === s;
+
+                break;
+            }
+
+            case "ERA":
+            case "STUDIO":
+            case "TAG": {
+                const ks    = tabiKeysToAnimeSet(p.keys, "_animeIds", p);
+                fn          = (a) => Boolean(ks?.has(a.animeId));
+
+                break;
+            }
+
+            case "INT_GENRE_ERA":
+            case "INT_GENRE_STUDIO":
+            case "INT_GENRE_TAG": {
+                const g     = p.genre;
+                const ks    = tabiKeysToAnimeSet(p.keys, "_animeIds", p);
+                fn          = (a) => Boolean(ks?.has(a.animeId)) && tabiHasGenre(a.genres, g);
+
+                break;
+            }
+
+            case "INT_GENRE_SOURCE": {
+                const g = p.genre;
+                const s = p.source;
+                fn      = (a) => a.source === s && tabiHasGenre(a.genres, g);
+
+                break;
+            }
+
+            case "INT_SOURCE_ERA":
+            case "INT_SOURCE_STUDIO":
+            case "INT_SOURCE_TAG": {
+                const s     = p.source;
+                const ks    = tabiKeysToAnimeSet(p.keys, "_animeIds", p);
+                fn          = (a) => a.source === s && Boolean(ks?.has(a.animeId));
+
+                break;
+            }
+
+            case "INT_ERA_STUDIO":
+            case "INT_ERA_TAG":
+            case "INT_STUDIO_TAG": {
+                const ka    = tabiKeysToAnimeSet(p.keysA, "_animeIdsA", p);
+                const kb    = tabiKeysToAnimeSet(p.keysB, "_animeIdsB", p);
+                fn          = (a) => Boolean(ka?.has(a.animeId)) && Boolean(kb?.has(a.animeId));
+
+                break;
+            }
+
+            case "INT_LEX_GENRE": {
+                const g     = p.genre;
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (a) => tabiHasGenre(a.genres, g) && lm(tabiGetAnimeLexMeta(a));
+
+                break;
+            }
+
+            case "INT_LEX_SOURCE": {
+                const s     = p.source;
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (a) => a.source === s && lm(tabiGetAnimeLexMeta(a));
+
+                break;
+            }
+
+            case "INT_LEX_ERA":
+            case "INT_LEX_STUDIO":
+            case "INT_LEX_TAG": {
+                const ks    = tabiKeysToAnimeSet(p.keys, "_animeIds", p);
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (a) => Boolean(ks?.has(a.animeId)) && lm(tabiGetAnimeLexMeta(a));
+
+                break;
+            }
+
+            case "LEX":
+            case "LEX_COMBO": {
+                const lm    = tabiCompileLexMatcher(p.lexParts);
+                fn          = (a) => lm(tabiGetAnimeLexMeta(a));
+
+                break;
+            }
+
+            default: {
+                fn = () => true;
+                break;
+            }
+        }
+    }
+
+    p._matcher = fn;
+    return fn;
 }
 
 function tabiCheckPromptCandidate(p, id) {
+    const matcher = tabiCompilePromptMatcher(p);
+
     if (p.kind === "PERSON") {
         const c = characterMap.get(id);
-        if (!c) return false;
-
-        const nameVariants = tabiGetCharacterNameVariants(c.name);
-
-        if (p.rule === "GENRE")                                                                 return tabiHasGenre(c.genres, p.value);
-        if (p.rule === "SOURCE")                                                                return c.source === p.value;
-        if (["ERA", "STUDIO", "FRANCHISE"]                                  .includes(p.rule))  return Boolean(p.keys?.has(id));
-        if (["INT_GENRE_ERA", "INT_GENRE_STUDIO", "INT_GENRE_FRANCHISE"]    .includes(p.rule))  return tabiHasGenre(c.genres, p.genre)  && Boolean(p.keys?.has(id));
-        if (p.rule === "INT_GENRE_SOURCE")                                                      return tabiHasGenre(c.genres, p.genre)  && c.source === p.source;
-        if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO"]                         .includes(p.rule))  return c.source === p.source            && Boolean(p.keys?.has(id));
-        if (["INT_ERA_STUDIO", "INT_ERA_FRANCHISE", "INT_STUDIO_FRANCHISE"] .includes(p.rule))  return Boolean(p.keysA?.has(id))        && Boolean(p.keysB?.has(id));
-        if (p.rule === "INT_LEX_GENRE")                                                         return tabiHasGenre(c.genres, p.genre)  && tabiCheckLexicalRule(nameVariants, p.lexParts);
-        if (p.rule === "INT_LEX_SOURCE")                                                        return c.source === p.source            && tabiCheckLexicalRule(nameVariants, p.lexParts);
-        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_FRANCHISE"]          .includes(p.rule))  return Boolean(p.keys?.has(id))         && tabiCheckLexicalRule(nameVariants, p.lexParts);
-        if (p.rule === "LEX" || p.rule === "LEX_COMBO")                                         return tabiCheckLexicalRule(nameVariants, p.lexParts);
-
-        return true;
-    } else {
-        const a = tabiAnimeMap.get(id);
-        if (!a) return false;
-
-        const hasAnime  = () => Boolean(tabiKeysToAnimeSet(p.keys,  "_animeIds",    p)?.has(id));
-        const hasAnimeA = () => Boolean(tabiKeysToAnimeSet(p.keysA, "_animeIdsA",   p)?.has(id));
-        const hasAnimeB = () => Boolean(tabiKeysToAnimeSet(p.keysB, "_animeIdsB",   p)?.has(id));
-
-        if (p.rule === "GENRE")                                                             return tabiHasGenre(a.genres, p.value);
-        if (p.rule === "SOURCE")                                                            return a.source === p.value;
-        if (["ERA", "STUDIO", "TAG"]                                    .includes(p.rule))  return hasAnime();
-        if (["INT_GENRE_ERA", "INT_GENRE_STUDIO", "INT_GENRE_TAG"]      .includes(p.rule))  return tabiHasGenre(a.genres, p.genre) && hasAnime();
-        if (p.rule === "INT_GENRE_SOURCE")                                                  return tabiHasGenre(a.genres, p.genre) && a.source === p.source;
-        if (["INT_SOURCE_ERA", "INT_SOURCE_STUDIO", "INT_SOURCE_TAG"]   .includes(p.rule))  return a.source === p.source && hasAnime();
-        if (["INT_ERA_STUDIO", "INT_ERA_TAG", "INT_STUDIO_TAG"]         .includes(p.rule))  return hasAnimeA() && hasAnimeB();
-        if (p.rule === "INT_LEX_GENRE")                                                     return tabiHasGenre(a.genres, p.genre) && tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
-        if (p.rule === "INT_LEX_SOURCE")                                                    return a.source === p.source && tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
-        if (["INT_LEX_ERA", "INT_LEX_STUDIO", "INT_LEX_TAG"]            .includes(p.rule))  return hasAnime() && tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
-        if (p.rule === "LEX" || p.rule === "LEX_COMBO")                                     return tabiCheckLexicalRule([a.romaji, a.english], p.lexParts);
-
-        return true;
+        return c ? matcher(c) : false;
     }
+
+    const a = tabiAnimeMap.get(id);
+    return a ? matcher(a) : false;
 }
 
 function tabiGetPromptSignature(p) {
@@ -394,44 +777,81 @@ function tabiGetMovementTier(idx, totalCount, maxStep, kind = "WORK") {
     return Math.max(1, Math.min(maxStep, Math.ceil(curvedRatio * maxStep)));
 }
 
+function tabiGetTierTable(totalCount, maxStep, kind = "WORK") {
+    const cacheKey = `${kind}:${totalCount}:${maxStep}`;
+
+    const existing = tabiTierTableCache.get(cacheKey);
+    if (existing) return existing;
+
+    const table = new Uint8Array(totalCount);
+    for (let i = 0; i < totalCount; i++) table[i] = tabiGetMovementTier(i, totalCount, maxStep, kind);
+    tabiTierTableCache.set(cacheKey, table);
+
+    return table;
+}
+
 function tabiHasEnoughMatches(prompt, maxStep = 5, minPerTier = 5) {
-    const tierCounts    = new Array(maxStep + 1).fill(0);
+    const tierCounts    = new Uint16Array(maxStep + 1);
+    const minTotal      = maxStep * minPerTier;
+    const matcher       = tabiCompilePromptMatcher(prompt);
     let satisfiedTiers  = 0;
 
-    const recordTier = (tier) => {
-        if (tierCounts[tier] < minPerTier) {
-            tierCounts[tier] += 1;
-
-            if (tierCounts[tier] === minPerTier) {
-                satisfiedTiers += 1;
-                if (satisfiedTiers === maxStep) return true;
-            }
-        }
-
-        return false;
-    };
-
     if (prompt.kind === "PERSON") {
-        const totalChars = characterPool.length;
+        const totalChars    = characterPool.length;
+        const tierTable     = tabiGetTierTable(totalChars, maxStep, "PERSON");
+        const iterKeys      = (prompt.keysA && prompt.keysB) ? (prompt.keysA.size <= prompt.keysB.size ? prompt.keysA : prompt.keysB) : prompt.keys;
+
+        if (iterKeys) {
+            if (iterKeys.size < minTotal) return false;
+
+            for (const k of iterKeys) {
+                const c = characterMap.get(k);
+                if (!c || !matcher(c)) continue;
+
+                const tier = tierTable[c._tabiIdx];
+                if (tierCounts[tier] < minPerTier) if (++tierCounts[tier] === minPerTier && ++satisfiedTiers === maxStep) return true;
+            }
+
+            return false;
+        }
 
         for (let i = 0; i < totalChars; i++) {
-            if (tabiCheckPromptCandidate(prompt, characterPool[i].uniqueKey)) {
-                const tier = tabiGetMovementTier(i, totalChars, maxStep, "PERSON");
-                if (recordTier(tier)) return true;
-            }
+            if (!matcher(characterPool[i])) continue;
+
+            const tier = tierTable[i];
+            if (tierCounts[tier] < minPerTier) if (++tierCounts[tier] === minPerTier && ++satisfiedTiers === maxStep) return true;
         }
     } else {
-        const totalAnimes = tabiAnimeCatalog.length;
+        const totalAnimes   = tabiAnimeCatalog.length;
+        const tierTable     = tabiGetTierTable(totalAnimes, maxStep, "WORK");
+        let iterIds         = null;
+
+        if (prompt.keysA && prompt.keysB) {
+            const setA  = tabiKeysToAnimeSet(prompt.keysA, "_animeIdsA", prompt);
+            const setB  = tabiKeysToAnimeSet(prompt.keysB, "_animeIdsB", prompt);
+            iterIds     = setA.size <= setB.size ? setA : setB;
+        } else if (prompt.keys) iterIds = tabiKeysToAnimeSet(prompt.keys, "_animeIds", prompt);
+
+        if (iterIds) {
+            if (iterIds.size < minTotal) return false;
+
+            for (const animeId of iterIds) {
+                const anime = tabiAnimeMap.get(animeId);
+                if (!anime || !matcher(anime)) continue;
+
+                const tier = tierTable[anime.animeRankIdx];
+                if (tierCounts[tier] < minPerTier) if (++tierCounts[tier] === minPerTier && ++satisfiedTiers === maxStep) return true;
+            }
+
+            return false;
+        }
 
         for (let i = 0; i < totalAnimes; i++) {
             const anime = tabiAnimeCatalog[i];
+            if (!matcher(anime)) continue;
 
-            if (tabiCheckPromptCandidate(prompt, anime.animeId)) {
-                const rankIdx   = anime.animeRankIdx ?? i;
-                const tier      = tabiGetMovementTier(rankIdx, totalAnimes, maxStep);
-
-                if (recordTier(tier)) return true;
-            }
+            const tier = tierTable[anime.animeRankIdx ?? i];
+            if (tierCounts[tier] < minPerTier) if (++tierCounts[tier] === minPerTier && ++satisfiedTiers === maxStep) return true;
         }
     }
 
@@ -461,29 +881,27 @@ function tabiGetAnswersByTier(prompt, maxStep = 5) {
     if (!prompt)                                                            return [];
     if (prompt._answersByTier && prompt._answersByTierLang === titleLang)   return prompt._answersByTier;
 
-    const tiers = Array.from({length: maxStep}, () => []);
+    const tiers     = Array.from({length: maxStep}, () => []);
+    const matcher   = tabiCompilePromptMatcher(prompt);
 
     if (prompt.kind === "PERSON") {
-        const totalChars = characterPool.length;
+        const totalChars    = characterPool.length;
+        const tierTable     = tabiGetTierTable(totalChars, maxStep, "PERSON");
 
         for (let i = 0; i < totalChars; i++) {
             const c = characterPool[i];
-
-            if (tabiCheckPromptCandidate(prompt, c.uniqueKey)) {
-                const tier = tabiGetMovementTier(i, totalChars, maxStep, "PERSON");
-                tiers[tier - 1].push(c.name);
-            }
+            if (matcher(c)) tiers[tierTable[i] - 1].push(c.name);
         }
     } else {
-        const totalAnimes = tabiAnimeCatalog.length;
+        const totalAnimes   = tabiAnimeCatalog.length;
+        const tierTable     = tabiGetTierTable(totalAnimes, maxStep, "WORK");
 
         for (let i = 0; i < totalAnimes; i++) {
             const anime = tabiAnimeCatalog[i];
 
-            if (tabiCheckPromptCandidate(prompt, anime.animeId)) {
-                const rankIdx   = anime.animeRankIdx ?? i;
-                const tier      = tabiGetMovementTier(rankIdx, totalAnimes, maxStep);
-                const label     = tabiResolveAnimeTitleForPrompt(anime, prompt, titleLang);
+            if (matcher(anime)) {
+                const tier  = tierTable[anime.animeRankIdx ?? i];
+                const label = tabiResolveAnimeTitleForPrompt(anime, prompt, titleLang);
 
                 tiers[tier - 1].push(label);
             }
@@ -557,11 +975,12 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
     const seedKey   = customSeedKey || (isAuth ? `anigacha-tabi-${jstDate}` : `anigacha-tabi-guest-${jstDate}`);
     const rng       = tabiMulberry32(tabiHashSeed(seedKey));
 
-    if (tabiPromptsCache.key === seedKey && tabiPromptsCache.prompts.length > 0) return tabiPromptsCache.prompts;
+    const cached = tabiPromptsCacheMap.get(seedKey);
+    if (cached && cached.length > 0) return cached;
 
-    if (tabiPrewarmedTrainSeed?.seedKey === seedKey) {
-        tabiPromptsCache = {key: seedKey, prompts: tabiPrewarmedTrainSeed.prompts};
-        return tabiPromptsCache.prompts;
+    if (tabiPrewarmedTrainSeed?.seedKey === seedKey && tabiPrewarmedTrainSeed.prompts?.length > 0) {
+        tabiPromptsCacheMap.set(seedKey, tabiPrewarmedTrainSeed.prompts);
+        return tabiPrewarmedTrainSeed.prompts;
     }
 
     const types = dow === 0 ? (() => {
@@ -830,7 +1249,19 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
         }
     }
 
-    tabiPromptsCache = {key: seedKey, prompts};
+    if (tabiPromptsCacheMap.size >= 12) {
+        const activeTrainKey    = tabiTrainingState?.seedKey;
+        const dailyPrefix       = isAuth ? `anigacha-tabi-${jstDate}` : `anigacha-tabi-guest-${jstDate}`;
+
+        for (const k of tabiPromptsCacheMap.keys()) {
+            if (k !== activeTrainKey && k !== dailyPrefix && k !== tabiPrewarmedTrainSeed?.seedKey) {
+                tabiPromptsCacheMap.delete(k);
+                break;
+            }
+        }
+    }
+
+    tabiPromptsCacheMap.set(seedKey, prompts);
     return prompts;
 }
 
@@ -841,9 +1272,13 @@ function tabiIsMultiComponentPrompt(prompt) {
     return (rule.startsWith("INT_") || rule === "LEX_COMBO" || (Array.isArray(prompt.lexParts) && (prompt.lexParts.length > 1 || prompt.lexParts.some(lp => lp.type === "STARTS_ENDS" || lp.type === "HAS_LETTERS"))));
 }
 
+let tabiTimerBarEl      = null;
+let tabiTimerExtraBarEl = null;
+let tabiExtraBarVisible = false;
+
 function tabiUpdateTimerBars(remaining) {
-    const barEl             = document.getElementById("tabi-timer-bar");
-    const extraBarEl        = document.getElementById("tabi-timer-bar-extra");
+    const barEl             = tabiTimerBarEl        || (tabiTimerBarEl      = document.getElementById("tabi-timer-bar"));
+    const extraBarEl        = tabiTimerExtraBarEl   || (tabiTimerExtraBarEl = document.getElementById("tabi-timer-bar-extra"));
     const baseRemaining     = Math.min(TIME_LIMIT, Math.max(0, remaining));
     const extraRemaining    = Math.max(0, remaining - TIME_LIMIT);
 
@@ -851,11 +1286,17 @@ function tabiUpdateTimerBars(remaining) {
 
     if (extraBarEl) {
         if (extraRemaining > 0) {
-            extraBarEl.classList.remove("hidden");
+            if (!tabiExtraBarVisible) {
+                extraBarEl.classList.remove("hidden");
+                tabiExtraBarVisible = true;
+            }
+
             extraBarEl.style.width = `${Math.min(100, (extraRemaining / TIME_LIMIT) * 100)}%`;
-        } else {
+        } else if (tabiExtraBarVisible) {
             extraBarEl.classList.add("hidden");
-            extraBarEl.style.width = "0%";
+
+            extraBarEl.style.width  = "0%";
+            tabiExtraBarVisible     = false;
         }
     }
 }
@@ -881,6 +1322,9 @@ function tabiStartQuestionTimer(questionKey, initialLimit = TIME_LIMIT) {
     tabiActiveQuestionKey   = questionKey;
     tabiTimerStartMs        = performance.now();
     tabiTimerTotalSec       = initialLimit;
+    tabiTimerBarEl          = document.getElementById("tabi-timer-bar");
+    tabiTimerExtraBarEl     = document.getElementById("tabi-timer-bar-extra");
+    tabiExtraBarVisible     = Boolean(tabiTimerExtraBarEl && !tabiTimerExtraBarEl.classList.contains("hidden"));
 
     tabiUpdateTimerBars(tabiTimerTotalSec);
 
@@ -928,13 +1372,27 @@ function tabiApplyState(saveData, shouldRender = true) {
 
 let tabiPrewarmedTrainSeed = null;
 
+function tabiCancelTrainingPrewarm() {
+    if (tabiPrewarmHandle === null)                                         return;
+    if (tabiPrewarmUsingIdle && typeof cancelIdleCallback === "function")   cancelIdleCallback  (tabiPrewarmHandle);
+    else                                                                    clearTimeout        (tabiPrewarmHandle);
+
+    tabiPrewarmHandle       = null;
+    tabiPrewarmUsingIdle    = false;
+}
+
 function tabiPrewarmTraining() {
     if (!databaseReady || !characterPool.length) return;
+
+    const activeRun = tabiActiveRun();
+    if (activeRun?.started && !activeRun?.completed) return;
 
     tabiBuildAnimeCatalog   ();
     tabiEnsureLocalState    ();
 
-    const today     = activeDailyJstDate || getCurrentJstDate();
+    const today = activeDailyJstDate || getCurrentJstDate();
+    if (tabiPrewarmedTrainSeed?.date === today && tabiPrewarmedTrainSeed.prompts?.length > 0) return;
+
     const nextSeed  = `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`;
     const prompts   = tabiGetDailyPrompts(today, nextSeed, 0);
 
@@ -942,10 +1400,30 @@ function tabiPrewarmTraining() {
 }
 
 function tabiScheduleTrainingPrewarm() {
-    const run = () => tabiPrewarmTraining();
+    if (!databaseReady || !characterPool.length) return;
 
-    if (typeof requestIdleCallback === "function")  requestIdleCallback(run, {timeout: 1000});
-    else                                            setTimeout(run, 50);
+    const activeRun = tabiActiveRun();
+    if (activeRun?.started && !activeRun?.completed) return;
+
+    const today = activeDailyJstDate || getCurrentJstDate();
+    if (tabiPrewarmedTrainSeed?.date === today && tabiPrewarmedTrainSeed.prompts?.length > 0) return;
+
+    tabiCancelTrainingPrewarm();
+
+    const run = () => {
+        tabiPrewarmHandle       = null;
+        tabiPrewarmUsingIdle    = false;
+
+        tabiPrewarmTraining();
+    };
+
+    if (typeof requestIdleCallback === "function") {
+        tabiPrewarmUsingIdle    = true;
+        tabiPrewarmHandle       = requestIdleCallback(run, {timeout: 2000});
+    } else {
+        tabiPrewarmUsingIdle    = false;
+        tabiPrewarmHandle       = setTimeout(run, 100);
+    }
 }
 
 function tabiWarmUp() {
@@ -954,11 +1432,11 @@ function tabiWarmUp() {
 
     tabiWarmPromise = new Promise((resolve) => {
         const run = () => {
-            tabiBuildAnimeCatalog   ();
-            tabiEnsureLocalState    ();
-            tabiGetDailyPrompts     (tabiState.date);
-            tabiPrewarmTraining     ();
-            resolve                 ();
+            tabiBuildAnimeCatalog       ();
+            tabiEnsureLocalState        ();
+            tabiGetDailyPrompts         (tabiState.date);
+            tabiScheduleTrainingPrewarm ();
+            resolve                     ();
         };
 
         if (typeof requestIdleCallback === "function")  requestIdleCallback(run, {timeout: 1500});
@@ -974,19 +1452,21 @@ function tabiGetRunContext() {
     const run           = tabiActiveRun();
     const isTraining    = Boolean(tabiTrainingState);
     const jstDate       = run.date;
-    const dow           = isTraining ? 0                                            : tabiGetJstDow(jstDate);
+    const dow           = isTraining ? 0                                                                                : tabiGetJstDow(jstDate);
     const cfg           = SCHEDULE[dow];
-    const prompts       = isTraining ? tabiGetDailyPrompts(jstDate, run.seedKey, 0) : tabiGetDailyPrompts(jstDate);
-    const logPrefix     = isTraining ? run.seedKey                                  : jstDate;
+    const prompts       = isTraining ? (run.prompts || (run.prompts = tabiGetDailyPrompts(jstDate, run.seedKey, 0)))    : tabiGetDailyPrompts(jstDate);
+    const logPrefix     = isTraining ? run.seedKey                                                                      : jstDate;
 
     return {run, isTraining, jstDate, dow, cfg, prompts, logPrefix};
 }
 
 function tabiOnPageOpen() {
     if (!databaseReady) return;
-    const expectedKey = tabiTrainingState ? tabiTrainingState.seedKey : `${Boolean(currentUser) ? "anigacha-tabi-" : "anigacha-tabi-guest-"}${tabiState?.date || activeDailyJstDate || getCurrentJstDate()}`;
 
-    if (tabiAnimeCatalog.length > 0 && tabiPromptsCache.key === expectedKey) {
+    const expectedKey   = tabiTrainingState ? tabiTrainingState.seedKey : `${Boolean(currentUser) ? "anigacha-tabi-" : "anigacha-tabi-guest-"}${tabiState?.date || activeDailyJstDate || getCurrentJstDate()}`;
+    const hasPrompts    = Boolean(tabiTrainingState?.prompts?.length) || tabiPromptsCacheMap.has(expectedKey);
+
+    if (tabiAnimeCatalog.length > 0 && hasPrompts) {
         tabiEnsureLocalState    ();
         tabiRender              ();
 
@@ -1238,17 +1718,24 @@ function tabiHasGenre(genreCollection, targetGenre) {
 
 function tabiHandleTrainStart() {
     if (tabiBusy) return;
-    tabiEnsureLocalState();
+
+    tabiCancelTrainingPrewarm   ();
+    tabiBuildAnimeCatalog       ();
+    tabiEnsureLocalState        ();
 
     const today             = activeDailyJstDate || getCurrentJstDate();
-    const prewarmed         = tabiPrewarmedTrainSeed?.date === today ? tabiPrewarmedTrainSeed : null;
-    const seedKey           = prewarmed ? prewarmed.seedKey : `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`;
+    const prewarmed         = tabiPrewarmedTrainSeed?.date === today && tabiPrewarmedTrainSeed.prompts?.length  ? tabiPrewarmedTrainSeed    : null;
+    const seedKey           = prewarmed                                                                         ? prewarmed.seedKey         : `anigacha-tabi-train-${today}-${Date.now()}-${Math.random()}`;
+    const prompts           = prewarmed                                                                         ? prewarmed.prompts         : tabiGetDailyPrompts(today, seedKey, 0);
     tabiPrewarmedTrainSeed  = null;
     tabiDisambigState       = null;
+
+    tabiPromptsCacheMap.set(seedKey, prompts);
 
     tabiTrainingState = {
         date        : today,
         seedKey,
+        prompts,
         started     : true,
         completed   : false,
         station     : 0,
@@ -1257,8 +1744,7 @@ function tabiHandleTrainStart() {
         answers     : []
     };
 
-    tabiRender                  ();
-    tabiScheduleTrainingPrewarm ();
+    tabiRender();
 }
 
 async function tabiHandleStart() {
@@ -1285,74 +1771,135 @@ async function tabiHandleStart() {
     }
 }
 
-function tabiNormalizeText(str) {return String(str || "")
-    .normalize      ("NFKD")
-    .replace        (/[\u0300-\u036f]/g, "")
-    .toLowerCase    ()
-    .replace        (/&/g, "and")
-    .replace        (/[^a-z0-9]/g, "");
+function tabiNormalizeText(str) {
+    let s = String(str || "");
+    if (/[^\x00-\x7F]/.test(s)) s = s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    return s.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
 }
 
+let tabiLevPrev = new Int32Array(256);
+
 function tabiLevenshtein(a, b) {
-    if (a === b)    return 0;
-    if (!a.length)  return b.length;
-    if (!b.length)  return a.length;
+    if (a === b) return 0;
 
-    const prev = Array.from({length: b.length + 1}, (_, j) => j);
+    const aLen = a.length;
+    const bLen = b.length;
 
-    for (let i = 1; i <= a.length; i++) {
+    if (!aLen)                      return bLen;
+    if (!bLen)                      return aLen;
+    if (tabiLevPrev.length <= bLen) tabiLevPrev = new Int32Array(bLen + 64);
+
+    const prev = tabiLevPrev;
+    for (let j = 0; j <= bLen; j++) prev[j] = j;
+
+    for (let i = 1; i <= aLen; i++) {
+        const aCode = a.charCodeAt(i - 1);
         let diag    = prev[0];
         prev[0]     = i;
-    
-        for (let j = 1; j <= b.length; j++) {
+
+        for (let j = 1; j <= bLen; j++) {
             const temp  = prev[j];
-            const cost  = a[i - 1] === b[j - 1] ? 0 : 1;
-            prev[j]     = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + cost);
+            const cost  = aCode === b.charCodeAt(j - 1) ? 0 : 1;
+            const ins   = prev[j] + 1;
+            const del   = prev[j - 1] + 1;
+            const sub   = diag + cost;
+            prev[j]     = ins < del ? (ins < sub ? ins : sub) : (del < sub ? del : sub);
             diag        = temp;
         }
     }
-    return prev[b.length];
+
+    return prev[bLen];
 }
 
 function tabiFindClosestFuzzyMatch(rawInput, prompt) {
     const normQuery = tabiNormalizeText(rawInput);
     if (!normQuery || !prompt) return null;
 
+    const qLen          = normQuery.length;
     const candidates    = tabiGetCandidatePool(prompt);
     let bestTitle       = null;
-    let bestTier        = Infinity;
+    let bestTier        = 3;
     let bestScore       = Infinity;
 
     for (let i = 0; i < candidates.length; i++) {
-        const {title, norm, norms = [norm]} = candidates[i];
+        const cand  = candidates[i];
+        const title = cand.title;
+        const norms = cand.norms;
 
-        for (const n of norms) {
-            if (!n) continue;
+        if (norms) {
+            for (let k = 0; k < norms.length; k++) {
+                const n = norms[k];
+                if (!n) continue;
+
+                if (n === normQuery) return title;
+
+                let tier    = 3;
+                let score   = 0;
+
+                if (n.startsWith(normQuery)) {
+                    tier    = 1;
+                    score   = n.length - qLen;
+                } else if (bestTier >= 2 && n.includes(normQuery)) {
+                    tier    = 2;
+                    score   = n.indexOf(normQuery) * 10 + (n.length - qLen);
+                } else continue;
+
+                if (tier < bestTier || (tier === bestTier && score < bestScore)) {
+                    bestTier    = tier;
+                    bestScore   = score;
+                    bestTitle   = title;
+                }
+            }
+        } else {
+            const n = cand.norm;
+
+            if (!n)                 continue;
+            if (n === normQuery)    return title;
 
             let tier    = 3;
             let score   = 0;
 
-            if (n === normQuery) {
-                tier            = 0;
-                score           = 0;
-            } else if (n.startsWith(normQuery)) {
-                tier            = 1;
-                score           = n.length - normQuery.length;
-            } else if (n.includes(normQuery)) {
-                tier            = 2;
-                score           = n.indexOf(normQuery) * 10 + (n.length - normQuery.length);
-            } else {
-                const maxLen    = Math.max(n.length, normQuery.length);
-                const dist      = tabiLevenshtein(normQuery, n);
+            if (n.startsWith(normQuery)) {
+                tier    = 1;
+                score   = n.length - qLen;
+            } else if (bestTier >= 2 && n.includes(normQuery)) {
+                tier    = 2;
+                score   = n.indexOf(normQuery) * 10 + (n.length - qLen);
+            } else continue;
 
-                if (dist > Math.max(2, Math.floor(maxLen * 0.4))) continue;
-
-                tier            = 3;
-                score           = dist * 10 + Math.abs(n.length - normQuery.length);
-            }
-
-            if (tier < bestTier || (tier === bestTier && score < bestScore) || (tier === bestTier && score === bestScore && bestTitle !== null && title.localeCompare(bestTitle) < 0)) {
+            if (tier < bestTier || (tier === bestTier && score < bestScore)) {
                 bestTier    = tier;
+                bestScore   = score;
+                bestTitle   = title;
+            }
+        }
+    }
+
+    if (bestTitle !== null) return bestTitle;
+
+    for (let i = 0; i < candidates.length; i++) {
+        const cand  = candidates[i];
+        const title = cand.title;
+        const norms = cand.norms || [cand.norm];
+
+        for (let k = 0; k < norms.length; k++) {
+            const n = norms[k];
+            if (!n) continue;
+
+            const nLen      = n.length;
+            const maxLen    = nLen > qLen ? nLen : qLen;
+            const lenDiff   = nLen > qLen ? nLen - qLen : qLen - nLen;
+            const maxDist   = Math.max(2, Math.floor(maxLen * 0.4));
+
+            if (lenDiff > maxDist)          continue;
+            if (lenDiff * 11 > bestScore)   continue;
+
+            const dist = tabiLevenshtein(normQuery, n);
+            if (dist > maxDist) continue;
+
+            const score = dist * 10 + lenDiff;
+
+            if (score < bestScore || (score === bestScore && bestTitle !== null && title.localeCompare(bestTitle) < 0)) {
                 bestScore   = score;
                 bestTitle   = title;
             }
@@ -1367,45 +1914,124 @@ function tabiHasFranchiseComponent(prompt) {
     return Boolean(prompt.franchise) || String(prompt.rule || "").includes("FRANCHISE");
 }
 
+function tabiEnsureCharNormIndex() {
+    if (tabiCharsByNormName) return tabiCharsByNormName;
+    const map = new Map();
+
+    for (let i = 0; i < characterPool.length; i++) {
+        const c         = characterPool[i];
+        const variants  = tabiGetCharacterNameVariants(c.name);
+        let prevNorm    = null;
+
+        for (let v = 0; v < variants.length; v++) {
+            const norm = tabiNormalizeText(variants[v]);
+            if (!norm || norm === prevNorm) continue;
+
+            prevNorm    = norm;
+            let bucket  = map.get(norm);
+
+            if (!bucket) {
+                bucket = [];
+                map.set(norm, bucket);
+            }
+
+            bucket.push(c);
+        }
+    }
+
+    tabiCharsByNormName = map;
+    return map;
+}
+
+function tabiEnsureAnimeNormIndex() {
+    if (tabiAnimesByNormTitle) return tabiAnimesByNormTitle;
+    const map = new Map();
+
+    for (let i = 0; i < tabiAnimeCatalog.length; i++) {
+        const a     = tabiAnimeCatalog[i];
+        const normR = tabiNormalizeText(a.romaji);
+        const normE = tabiNormalizeText(a.english);
+
+        if (normR) {
+            let bucket = map.get(normR);
+
+            if (!bucket) {
+                bucket = [];
+                map.set(normR, bucket);
+            }
+
+            bucket.push(a);
+        }
+
+        if (normE && normE !== normR) {
+            let bucket = map.get(normE);
+
+            if (!bucket) {
+                bucket = [];
+                map.set(normE, bucket);
+            }
+
+            bucket.push(a);
+        }
+    }
+
+    tabiAnimesByNormTitle = map;
+    return map;
+}
+
 function tabiFindMatchingCharacters(rawInput, prompt) {
     const q = tabiNormalizeText(rawInput);
     if (!q || !prompt || prompt.kind !== "PERSON") return [];
 
-    return characterPool.filter(c =>
-        tabiGetCharacterNameVariants(c.name).some(v => tabiNormalizeText(v) === q) &&
-        tabiCheckPromptCandidate(prompt, c.uniqueKey)
-    );
+    const bucket = tabiEnsureCharNormIndex().get(q);
+    if (!bucket) return [];
+
+    const matcher = tabiCompilePromptMatcher(prompt);
+    return bucket.filter(matcher);
 }
 
 function tabiFindExactMatch(rawInput, prompt) {
     const q = tabiNormalizeText(rawInput);
     if (!q || !prompt || !tabiState) return null;
 
-    const matches = tabiAnimeCatalog.filter(a => (tabiNormalizeText(a.romaji) === q || tabiNormalizeText(a.english) === q) && tabiCheckPromptCandidate(prompt, a.animeId));
-    if (!matches.length) return null;
+    const bucket = tabiEnsureAnimeNormIndex().get(q);
+    if (!bucket) return null;
 
-    return matches.reduce((best, a) => a.animeRankIdx > best.animeRankIdx ? a : best).animeId;
+    const matcher   = tabiCompilePromptMatcher(prompt);
+    let best        = null;
+
+    for (let i = 0; i < bucket.length; i++) {
+        const a = bucket[i];
+        if (matcher(a) && (!best || a.animeRankIdx > best.animeRankIdx)) best = a;
+    }
+
+    return best ? best.animeId : null;
 }
 
 function tabiFindDisambigCharacter(rawAnimeInput, candidates) {
     const q = tabiNormalizeText(rawAnimeInput);
     if (!q || !Array.isArray(candidates) || !candidates.length) return null;
 
-    const matchingChars = candidates.filter(c => {
+    let best    = null;
+    let bestIdx = -1;
+
+    for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+
         const anime = c.animeId ? tabiAnimeMap.get(c.animeId)   : null;
-        const titles = anime    ? [anime.romaji, anime.english] : [c.animeRomaji, c.animeEnglish];
+        const t1    = anime     ? anime.romaji                  : c.animeRomaji;
+        const t2    = anime     ? anime.english                 : c.animeEnglish;
 
-        return titles.some(t => tabiNormalizeText(t) === q);
-    });
+        if (tabiNormalizeText(t1) !== q && tabiNormalizeText(t2) !== q) continue;
+        const idx = c._tabiIdx ?? characterPool.findIndex(x => x.uniqueKey === c.uniqueKey);
 
-    if (!matchingChars.length) return null;
+        if (idx >= bestIdx) {
+            best    = c;
+            bestIdx = idx;
+        }
+    }
 
-    return matchingChars.reduce((best, c) => {
-        const idx       = characterPool.findIndex(x => x.uniqueKey === c.uniqueKey);
-        const bestIdx   = characterPool.findIndex(x => x.uniqueKey === best.uniqueKey);
-
-        return idx >= bestIdx ? c : best;
-    }).uniqueKey;
+    return best ? best.uniqueKey : null;
 }
 
 async function tabiSubmitAnswer(timedOut = false) {
@@ -1495,7 +2121,8 @@ async function tabiSubmitAnswer(timedOut = false) {
 
     if (!timedOut) {
         if (prompt.kind === "PERSON") {
-            const idx           = characterPool.findIndex(c => c.uniqueKey === selectedId);
+            const charObj       = characterMap.get(selectedId);
+            const idx           = charObj?._tabiIdx ?? characterPool.findIndex(c => c.uniqueKey === selectedId);
             const rankRatio     = idx >= 0 ? (idx / Math.max(1, characterPool.length - 1)) : 0;
             const curvedRatio   = Math.pow      (rankRatio, 0.5);
             obscurityPct        = Math.round    (rankRatio * 100);
@@ -1528,7 +2155,8 @@ async function tabiSubmitAnswer(timedOut = false) {
     if (run.qIndex >= cfg.qCount || (dow !== 0 && run.station === 20)) {
         run.completed = true;
 
-        if (!isTraining && !run.dailyAwarded) {
+        if (isTraining) tabiScheduleTrainingPrewarm();
+        else if (!run.dailyAwarded) {
             run.dailyAwarded    = true;
             let earnedStars     = 0;
 
@@ -1577,17 +2205,19 @@ function tabiGetSearchableAnswers(prompt, maxStep) {
     if (!prompt)                                                                    return [];
     if (prompt._searchableAnswers && prompt._searchableAnswersLang === titleLang)   return prompt._searchableAnswers;
 
-    const list = [];
+    const list      = [];
+    const matcher   = tabiCompilePromptMatcher(prompt);
 
     if (prompt.kind === "PERSON") {
         const totalChars    = characterPool.length;
+        const tierTable     = tabiGetTierTable(totalChars, maxStep, "PERSON");
         const dedupedByPair = new Map();
 
         for (let i = 0; i < totalChars; i++) {
             const c = characterPool[i];
-            if (!tabiCheckPromptCandidate(prompt, c.uniqueKey)) continue;
+            if (!matcher(c)) continue;
 
-            const tier      = tabiGetMovementTier(i, totalChars, maxStep, "PERSON");
+            const tier      = tierTable[i];
             const animeObj  = c.animeId ? tabiAnimeMap.get(c.animeId) : null;
 
             const animeName = animeObj
@@ -1603,16 +2233,16 @@ function tabiGetSearchableAnswers(prompt, maxStep) {
 
         list.push(...dedupedByPair.values());
     } else {
-        const totalAnimes = tabiAnimeCatalog.length;
+        const totalAnimes   = tabiAnimeCatalog.length;
+        const tierTable     = tabiGetTierTable(totalAnimes, maxStep, "WORK");
 
         for (let i = 0; i < totalAnimes; i++) {
             const anime = tabiAnimeCatalog[i];
-            if (!tabiCheckPromptCandidate(prompt, anime.animeId)) continue;
+            if (!matcher(anime)) continue;
 
-            const rankIdx   = anime.animeRankIdx ?? i;
-            const tier      = tabiGetMovementTier(rankIdx, totalAnimes, maxStep);
-            const label     = tabiResolveAnimeTitleForPrompt(anime, prompt, titleLang);
-            const norms     = [...new Set([anime.romaji, anime.english, label].map(tabiNormalizeText).filter(Boolean))];
+            const tier  = tierTable[anime.animeRankIdx ?? i];
+            const label = tabiResolveAnimeTitleForPrompt(anime, prompt, titleLang);
+            const norms = [...new Set([anime.romaji, anime.english, label].map(tabiNormalizeText).filter(Boolean))];
 
             list.push({label, tier, norms});
         }
@@ -1704,7 +2334,10 @@ function tabiHideSuggestions() {
     tabiRenderedSugCount    = 0;
 }
 
-const tabiCandidatePoolCache = {PERSON: null, WORK: null};
+const tabiCandidatePoolCache    = {PERSON: null, WORK: null};
+const tabiTitleCollator         = typeof Intl !== "undefined" ? new Intl.Collator() : null;
+
+function tabiCompareTitles(a, b) {return tabiTitleCollator ? tabiTitleCollator.compare(a, b) : a.localeCompare(b)}
 
 function tabiGetCandidatePool(prompt) {
     const kind = tabiDisambigState ? "WORK" : prompt.kind;
@@ -1714,53 +2347,130 @@ function tabiGetCandidatePool(prompt) {
     const list = [];
 
     if (kind === "PERSON") {
+        const buildNormMap  = !tabiCharsByNormName;
+        const normMap       = buildNormMap ? new Map() : null;
+
         for (let i = 0; i < characterPool.length; i++) {
-            const name  = characterPool[i].name;
-            const norms = [...new Set(tabiGetCharacterNameVariants(name).map(tabiNormalizeText).filter(Boolean))];
+            const c         = characterPool[i];
+            const name      = c.name;
+            const variants  = tabiGetCharacterNameVariants(name);
+            const norms     = [];
+            let prevNorm    = null;
+
+            for (let v = 0; v < variants.length; v++) {
+                const n = tabiNormalizeText(variants[v]);
+                if (!n || n === prevNorm) continue;
+
+                prevNorm = n;
+                norms.push(n);
+
+                if (normMap) {
+                    let bucket = normMap.get(n);
+
+                    if (!bucket) {
+                        bucket = [];
+                        normMap.set(n, bucket);
+                    }
+
+                    bucket.push(c);
+                }
+            }
 
             if (!norms.length || seen.has(norms[0])) continue;
 
-            seen.add(norms[0]);
-            list.push({title: name, norm: norms[0], norms});
+            seen.add    (norms[0]);
+            list.push   ({title: name, norm: norms[0], norms});
         }
+
+        if (normMap) tabiCharsByNormName = normMap;
     } else {
+        const buildNormMap  = !tabiAnimesByNormTitle;
+        const normMap       = buildNormMap ? new Map() : null;
+
         for (let i = 0; i < tabiAnimeCatalog.length; i++) {
-            const a = tabiAnimeCatalog[i];
+            const a     = tabiAnimeCatalog[i];
+            const normR = tabiNormalizeText(a.romaji);
+            const normE = tabiNormalizeText(a.english);
 
-            for (const title of [a.romaji, a.english]) {
-                const norm = tabiNormalizeText(title);
-                if (!norm || seen.has(norm)) continue;
+            if (normR) {
+                if (normMap) {
+                    let bucket = normMap.get(normR);
 
-                seen.add    (norm);
-                list.push   ({title, norm});
+                    if (!bucket) {
+                        bucket = [];
+                        normMap.set(normR, bucket);
+                    }
+
+                    bucket.push(a);
+                }
+
+                if (!seen.has(normR)) {
+                    seen.add    (normR);
+                    list.push   ({title: a.romaji, norm: normR});
+                }
+            }
+
+            if (normE && normE !== normR) {
+                if (normMap) {
+                    let bucket = normMap.get(normE);
+
+                    if (!bucket) {
+                        bucket = [];
+                        normMap.set(normE, bucket);
+                    }
+
+                    bucket.push(a);
+                }
+
+                if (!seen.has(normE)) {
+                    seen.add    (normE);
+                    list.push   ({title: a.english, norm: normE});
+                }
             }
         }
+
+        if (normMap) tabiAnimesByNormTitle = normMap;
     }
 
+    list.sort((a, b) => a.norm.length - b.norm.length || tabiCompareTitles(a.title, b.title));
     tabiCandidatePoolCache[kind] = list;
+
     return list;
 }
 
 function tabiRankMatches(candidates, normQuery) {
-    const matches = [];
+    const tier0 = [];
+    const tier1 = [];
+    const tier2 = [];
 
     for (let i = 0; i < candidates.length; i++) {
-        const {title, norm, norms = [norm]} = candidates[i];
-        let bestTier = Infinity;
+        const cand      = candidates[i];
+        const norms     = cand.norms;
+        let bestTier    = 3;
 
-        for (const n of norms) {
-            if (!n.includes(normQuery)) continue;
+        if (norms) {
+            for (let k = 0; k < norms.length; k++) {
+                const n = norms[k];
+                if (!n.includes(normQuery)) continue;
 
-            const tier = n === normQuery ? 0 : n.startsWith(normQuery) ? 1 : 2;
-            if (tier < bestTier) bestTier = tier;
+                const tier = n === normQuery ? 0 : n.startsWith(normQuery) ? 1 : 2;
+
+                if (tier < bestTier) {
+                    bestTier = tier;
+                    if (bestTier === 0) break;
+                }
+            }
+        } else {
+            const n = cand.norm;
+            if (n.includes(normQuery)) bestTier = n === normQuery ? 0 : n.startsWith(normQuery) ? 1 : 2;
         }
 
-        if (bestTier === Infinity) continue;
-        matches.push({title, norm, matchTier: bestTier});
+        if      (bestTier === 0) tier0.push(cand.title);
+        else if (bestTier === 1) tier1.push(cand.title);
+        else if (bestTier === 2) tier2.push(cand.title);
     }
 
-    matches.sort((a, b) => a.matchTier - b.matchTier || a.norm.length - b.norm.length || a.title.localeCompare(b.title));
-    return matches.map(item => item.title);
+    return tier0.concat(tier1, tier2);
 }
 
 function tabiAppendSuggestionBatch(wrap, inputEl, targetCount) {
@@ -1977,6 +2687,7 @@ async function tabiConfirmAbort() {
     if (tabiTrainingState) {
         tabiTrainingState.completed = true;
         tabiRender();
+        tabiScheduleTrainingPrewarm();
     } else if (currentUser) {
         tabiBusy = true;
 
