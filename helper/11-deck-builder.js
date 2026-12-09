@@ -574,7 +574,6 @@ function renderDeckSlotsGrid() {
 
         return `
             <button type="button" data-deck-slot="${slotId}"
-                title="${escapeHTML(`${fullRankSuit}\nNone`)}"
                 class="rounded-lg overflow-hidden ${emptyStyle.cardBg} ${emptyStyle.border} ${ringClass} text-white flex flex-col text-left transition hover:-translate-y-0.5">
                 <div class="overflow-hidden flex flex-col w-full h-full">
                     <div class="relative aspect-[3/4] w-full flex items-center justify-center select-none">
@@ -588,7 +587,7 @@ function renderDeckSlotsGrid() {
                     </div>
                     <div class="p-1 flex-1 flex flex-col justify-center text-center ${emptyStyle.footerBg} text-white">
                         <div class="font-bold text-xs leading-tight line-clamp-1">
-                            None
+                            ${escapeHTML(fullRankSuit)}
                         </div>
                     </div>
                 </div>
