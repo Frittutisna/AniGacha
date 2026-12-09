@@ -1466,48 +1466,48 @@ function animateRouletteSpin(targetPocket) {
     const startWheel        = casinoRlWheelAngle;
     const startBall         = casinoRlBallAngle;
     const endWheel          = startWheel + 1080 + Math.random() * 360;
-    const normalizedWheel   = ((endWheel % 360) + 360) % 360;
-    const finalPocketAngle  = (normalizedWheel + pocketOffsetDeg) % 360;
+    const duration          = 5000;
+    const dropStart         = 0.48;
+    const settleStart       = 0.78;
+    const wheelEaseAtSettle = 1 - Math.pow(1 - settleStart, 2.5);
+    const wheelAtSettle     = startWheel + (endWheel - startWheel) * wheelEaseAtSettle;
+    const settlePocketAngle = ((wheelAtSettle + pocketOffsetDeg) % 360 + 360) % 360;
     const baseTargetBall    = startBall - 1800;
     const currentMod        = ((baseTargetBall % 360) + 360) % 360;
 
-    let delta = finalPocketAngle - currentMod;
+    let delta = settlePocketAngle - currentMod;
     if (delta > 0) delta -= 360;
 
-    const endBall       = baseTargetBall + delta;
-    const duration      = 5000;
-    const dropStart     = 0.50;
-    const settleStart   = 0.78;
+    const settleBall    = baseTargetBall + delta;
     const startTime     = performance.now();
 
     return new Promise((resolve) => {
         const step = (now) => {
             const t         = Math.min(1, (now - startTime) / duration);
-            const wheelEase = 1 - Math.pow(1 - t, 3.2);
+            const wheelEase = 1 - Math.pow(1 - t, 2.5);
             const curWheel  = startWheel + (endWheel - startWheel) * wheelEase;
 
             let curBall, curTop;
 
-            if (t < dropStart) {
-                const p             = t / dropStart;
-                const ease          = 1 - Math.pow(1 - p, 1.35);
-                curBall             = startBall + (endBall - startBall) * (ease * 0.78);
-                curTop              = trackTop;
-            } else if (t < settleStart) {
-                const p             = (t - dropStart) / (settleStart - dropStart);
-                const dropEase      = 1 - Math.pow(1 - p, 2);
-                const bounce        = Math.abs(Math.sin(p * Math.PI * 2.5)) * (1 - p) * bounceAmp;
-                curBall             = startBall + (endBall - startBall) * (0.78 + dropEase * 0.19);
-                curTop              = trackTop + (pocketTop - trackTop) * dropEase - bounce;
-            } else {
-                const p             = (t - settleStart) / (1 - settleStart);
-                const settleEase    = 1 - Math.pow(1 - p, 2.5);
-                const capturedBall  = (curWheel + pocketOffsetDeg);
-                const preCapture    = startBall + (endBall - startBall) * 0.97;
-                const diff          = ((capturedBall - preCapture + 540) % 360) - 180;
+            if (t < settleStart) {
+                const u         = t / settleStart;
+                const ballEase  = 1 - Math.pow(1 - u, 2);
+                curBall         = startBall + (settleBall - startBall) * ballEase;
 
-                curBall = preCapture + diff * settleEase;
-                curTop  = pocketTop;
+                if (t < dropStart) curTop = trackTop;
+                else {
+                    const p         = (t - dropStart) / (settleStart - dropStart);
+                    const dropEase  = 1 - Math.pow(1 - p, 2);
+                    const bounce    = Math.abs(Math.sin(p * Math.PI * 3)) * Math.pow(1 - p, 1.4) * bounceAmp;
+                    curTop          = Math.max(trackTop, trackTop + (pocketTop - trackTop) * dropEase - bounce);
+                }
+            } else {
+                const p         = (t - settleStart) / (1 - settleStart);
+                const rattle    = -Math.sin(p * Math.PI * 3) * Math.exp(-p * 5) * (sliceDeg * 0.35);
+                const hop       = Math.abs(Math.sin(p * Math.PI * 2)) * Math.exp(-p * 6) * (size * 0.01);
+
+                curBall = curWheel + pocketOffsetDeg + rattle;
+                curTop  = pocketTop - hop;
             }
 
             setRouletteWheelPose(curWheel, curBall, curTop, dom);
