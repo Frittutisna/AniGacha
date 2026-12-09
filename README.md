@@ -1,4 +1,4 @@
-# AniGacha v0.d.3-rc
+# AniGacha v0.d.4-rc
 
 **AniGacha** is an anime character gacha website with AMQ, Casino, and Tabi side-games built with static client-side hydration, a full in-memory guest simulation mode, and a server-authoritative Supabase Edge Function backed by Discord OAuth and AniList GraphQL integration
 
@@ -6,6 +6,7 @@
 1. Improved Tabi performance
 2. Improved Quiz performance
 3. Changed Synergy to Deck War
+4. Updated Forex mechanics
 
 ## Table of Contents
 
@@ -728,7 +729,7 @@ $$C_{\text{swap}} = \sum_{i=1}^{7} \frac{5 \cdot n_i(n_i + 1)}{2}$$
 ### Forex
 
 * **Market Simulation**: Runs a **5-minute** session rendered as **60** 5-second candle-sticks across **6** currency pairs with leverage options of **100×**, **250×**, **500×**, or **1,000×**. Additional orders can be stacked during an active session provided they match the initial direction
-* **Price Dynamics**: Each 1-second tick updates price via $P_{t+1} = P_t (1 + r_t)$, combining pair drift, regime shifts (5% chance per tick), Gaussian noise, and jump shocks, with an entry spread applied to each order ($P_{\text{entry}} = P_{\text{spot}} \cdot (1 + d \cdot \text{spread})$ | $d \in \{+1, -1\}$):
+* **Price Dynamics**: Each 1-second tick updates price via $P_{t+1} = \max\!\left(0.4 P_0,\; P_t (1 + r_t)\right)$ with single-tick return capped at $\pm 0.40\%$, using Box-Muller Gaussian noise, a pair-specific market model, and intra-second wick extremes ($P_t^{\text{high}}, P_t^{\text{low}}$ capped at $\pm 0.30\%$). Market spot starts at $P_0$, and an entry spread is applied to every order ($P_{\text{entry}} = P_{\text{spot}} \cdot (1 + d \cdot \text{spread})$ | $d \in \{+1, -1\}$):
 
 <table>
     <thead>
@@ -737,83 +738,76 @@ $$C_{\text{swap}} = \sum_{i=1}^{7} \frac{5 \cdot n_i(n_i + 1)}{2}$$
             <th>Base Price</th>
             <th>Volatility (%)</th>
             <th>Drift (%)</th>
-            <th>Jump Probability (%)</th>
-            <th>Jump Scale (%)</th>
-            <th>Long Swap (%)</th>
-            <th>Short Swap (%)</th>
+            <th>Long Swap (% Notional)</th>
+            <th>Short Swap (% Notional)</th>
             <th>Spread (%)</th>
+            <th>Behavior</th>
         </tr>
     </thead>
     <tbody>
         <tr>
             <td>USD/JPY</td>
             <td>154.2</td>
-            <td>0.024</td>
+            <td>0.018</td>
             <td rowspan="4">0</td>
-            <td>2</td>
-            <td>0.22</td>
-            <td colspan="2">-0.03</td>
+            <td colspan="2">-0.00015</td>
             <td>0.016</td>
+            <td>Decaying macro drift regimes with sudden liquidity-sweep wicks and reversals</td>
         </tr>
         <tr>
             <td>AUD/JPY</td>
             <td>100.4</td>
-            <td>0.033</td>
-            <td>1.8</td>
-            <td>0.3</td>
-            <td>0.01</td>
-            <td>-0.06</td>
-            <td>0.02</td>
+            <td>0.021</td>
+            <td>0.00004</td>
+            <td>-0.00024</td>
+            <td>0.017</td>
+            <td>Smooth risk-on upward grind punctuated by abrupt multi-second risk-off drops</td>
         </tr>
         <tr>
             <td>GBP/JPY</td>
             <td>195.8</td>
-            <td>0.056</td>
-            <td>3.2</td>
-            <td>0.44</td>
-            <td colspan="2">-0.04</td>
             <td>0.03</td>
+            <td colspan="2">-0.00018</td>
+            <td>0.02</td>
+            <td>Volatility bursts and frequent two-sided stop-hunt wicks</td>
         </tr>
         <tr>
             <td>EUR/CHF</td>
             <td>0.942</td>
-            <td>0.008</td>
-            <td>1.2</td>
-            <td>0.4</td>
-            <td colspan="2">-0.04</td>
-            <td>0.018</td>
+            <td>0.005</td>
+            <td colspan="2">-0.00016</td>
+            <td>0.015</td>
+            <td>Mean-reverting tight peg with a 42% chance of an abrupt de-peg shock and trend</td>
         </tr>
         <tr>
             <td>ZAR/JPY</td>
             <td>8.45</td>
-            <td>0.036</td>
-            <td>-0.0012</td>
-            <td>2</td>
-            <td>0.28</td>
-            <td>0.12</td>
-            <td>-0.2</td>
-            <td>0.032</td>
+            <td>0.023</td>
+            <td>-0.00055</td>
+            <td>0.0006</td>
+            <td>-0.00105</td>
+            <td>0.02</td>
+            <td>Positive Long carry yield offset by steady bleed and EM selloff jolts</td>
         </tr>
         <tr>
             <td>TRY/JPY</td>
             <td>4.38</td>
-            <td>0.052</td>
-            <td>-0.0018</td>
-            <td>2.8</td>
-            <td>0.42</td>
-            <td>0.18</td>
-            <td>-0.28</td>
-            <td>0.045</td>
+            <td>0.029</td>
+            <td>-0.00085</td>
+            <td>0.0009</td>
+            <td>-0.00155</td>
+            <td>0.024</td>
+            <td>Highest Long carry yield with chaotic slides and violent short-squeeze spikes</td>
         </tr>
     </tbody>
 </table>
 
-* **Equity**: At second $s$, total equity across all open positions is evaluated as:
+* **Equity**: At second $s$, across all active positions ($s_{\text{open}, i} \le s$) with active margin $M(s) = \sum_{i} \text{bet}_i$, total equity is evaluated as:
 
-$$E(s) = M_{\text{total}} + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\frac{P_s - P_{\text{entry}, i}}{P_{\text{entry}, i}}\right) + \text{round}\!\left(\sum_{i} \text{bet}_i \cdot r_{\text{swap}, i} \cdot (s + 1 - s_{\text{open}, i})\right)$$
+$$E(s) = M(s) + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\frac{P_s - P_{\text{entry}, i}}{P_{\text{entry}, i}}\right) + \text{round}\!\left(\sum_{i} \text{bet}_i \cdot L_i \cdot r_{\text{swap}, i} \cdot (s + 1 - s_{\text{open}, i})\right)$$
 
-* **Margin Call**: If $E(s) \le 0.15 \cdot M_{\text{total}}$, the position is liquidated immediately (**★ 0** payout)
-* **Take-Profit**: If $E(s) \ge 4 \cdot M_{\text{total}}$, the position auto-closes at the **4×** cap
+* **Margin Call**: Checked against both the closing price and the worst intra-second wick price ($P_s^{\text{low}}$ for Long, $P_s^{\text{high}}$ for Short) before Take-Profit; if $E_{\text{worst}}(s) \le 0.15 \cdot M(s)$ or $E(s) \le 0.15 \cdot M(s)$, the position is liquidated immediately (**★ 0** payout)
+* **Take-Profit**: If $E(s) \ge 4 \cdot M(s)$, the position auto-closes at the **4×** cap
 
 ## Tabi
 

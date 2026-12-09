@@ -479,7 +479,7 @@ const CASINO_RULES_TEXT = {
     BLACKJACK   : "Uses your Deck Collection/basic cards for empty slots\nJokers are worth 0 and never bust\nDealer stands on ≥17s\n2-card Blackjack pays 3:2",
     SYNERGY     : `Uses your 56-card Deck Collection; empty slots are unskinned for both sides\nYou draw 7 cards; Dealer draws ${7 + DW_HOUSE_EXTRA_CARDS} from an adaptive deck\nDealer reveals its 7 lowest-rank cards and synergy\nSwap cost increases by ${SYNERGY_SWAP_STEP} per-slot; swapped cards are discarded\nScores Card Synergy + best 5-card Poker Synergy (Jokers are wilds)\nHigher net score wins 1:1; ties push`,
     ROULETTE    : "Single-zero European wheel (0-36)\nRed/Black: 18 pockets, pays 1:1\nGreen/Numbers (1-6): 1 pocket, pays 35:1",
-    FX          : "Compressed 5-minute FX chart (60 5-second candles)\nBlue = Bullish, Red = Bearish\nLoss-cut triggers at ≤15% equity\nTake-Profit auto-closes at 4x margin\nAdditional orders in a session must match your initial direction\nSettle anytime before 05:00 or hold until market close"
+    FX          : "Compressed 5-minute FX chart (60 5-second candles)\nBlue = Bullish, Red = Bearish\nEntry includes pair spread; swap accrues per second on notional size\nLoss-cut triggers at ≤15% equity\nTake-Profit auto-closes at 4x margin\nAdditional orders in a session must match your initial direction\nSettle anytime before 05:00 or hold until market close"
 };
 
 const DW_RANK_ORDER         = Object.fromEntries(DECK_RANKS.map((r, i) => [r, 14 - i]));
@@ -1545,22 +1545,37 @@ async function runRouletteSpin() {
     }
 }
 
-function generateClientFxPath(pair, side = "LONG") {
+function generateClientFxPath(pair) {
     const configs = {
-        "USD/JPY": {base: 154.200,  vol: 0.00024, drift:  0.000000, jumpProb: 0.020, jumpScale: 0.0022, swapLong: -0.0003, swapShort: -0.0003, spread: 0.00016},
-        "AUD/JPY": {base: 100.400,  vol: 0.00033, drift:  0.000000, jumpProb: 0.018, jumpScale: 0.0030, swapLong:  0.0001, swapShort: -0.0006, spread: 0.00020},
-        "GBP/JPY": {base: 195.800,  vol: 0.00056, drift:  0.000000, jumpProb: 0.032, jumpScale: 0.0044, swapLong: -0.0004, swapShort: -0.0004, spread: 0.00030},
-        "EUR/CHF": {base: 0.94200,  vol: 0.00008, drift:  0.000000, jumpProb: 0.012, jumpScale: 0.0040, swapLong: -0.0004, swapShort: -0.0004, spread: 0.00018},
-        "ZAR/JPY": {base: 8.4500,   vol: 0.00036, drift: -0.000012, jumpProb: 0.020, jumpScale: 0.0028, swapLong:  0.0012, swapShort: -0.0020, spread: 0.00032},
-        "TRY/JPY": {base: 4.3800,   vol: 0.00052, drift: -0.000018, jumpProb: 0.028, jumpScale: 0.0042, swapLong:  0.0018, swapShort: -0.0028, spread: 0.00045}
+        "USD/JPY": {base: 154.200,  vol: 0.00018, drift:  0.0000000, spread: 0.00016, swapLong: -0.0000015, swapShort: -0.0000015, model: "FED_PIVOT"},
+        "AUD/JPY": {base: 100.400,  vol: 0.00021, drift:  0.0000000, spread: 0.00017, swapLong:  0.0000004, swapShort: -0.0000024, model: "RISK_BAROMETER"},
+        "GBP/JPY": {base: 195.800,  vol: 0.00030, drift:  0.0000000, spread: 0.00020, swapLong: -0.0000018, swapShort: -0.0000018, model: "KILLER_PAIR"},
+        "EUR/CHF": {base: 0.94200,  vol: 0.00005, drift:  0.0000000, spread: 0.00015, swapLong: -0.0000016, swapShort: -0.0000016, model: "SNB_PEG"},
+        "ZAR/JPY": {base: 8.4500,   vol: 0.00023, drift: -0.0000055, spread: 0.00020, swapLong:  0.0000060, swapShort: -0.0000105, model: "CARRY_TRAP"},
+        "TRY/JPY": {base: 4.3800,   vol: 0.00029, drift: -0.0000085, spread: 0.00024, swapLong:  0.0000090, swapShort: -0.0000155, model: "LIRA_MELTDOWN"}
     };
 
-    const cfg       = configs[pair] || configs["USD/JPY"];
-    const randn     = () => (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
-    const dir       = side === "LONG" ? 1 : -1;
+    const cfg = configs[pair] || configs["USD/JPY"];
+
+    const randn = () => {
+        let u = 0;
+        let v = 0;
+
+        while (u === 0) u = Math.random();
+        while (v === 0) v = Math.random();
+
+        return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    };
+
     const candles   = [];
-    let price       = cfg.base * (1 + dir * cfg.spread);
+    let price       = cfg.base;
     let regime      = 0;
+    let volMult     = 1.0;
+    let riskOffLeft = 0;
+    let depegged    = false;
+    let depegDir    = 0;
+    const willDepeg = cfg.model === "SNB_PEG" && Math.random() < 0.42;
+    const depegSec  = willDepeg ? 35 + Math.floor(Math.random() * 215) : -1;
 
     for (let cIdx = 0; cIdx < 60; cIdx++) {
         const open  = price;
@@ -1570,27 +1585,140 @@ function generateClientFxPath(pair, side = "LONG") {
         let close   = open;
 
         for (let t = 0; t < 5; t++) {
-            if (Math.random() < 0.05) regime = (Math.random() - 0.50) * cfg.vol * 1.6;
-            let ret = cfg.drift + regime + randn() * cfg.vol;
+            const sec       = cIdx * 5 + t;
+            const prev      = close;
+            let ret         = cfg.drift;
+            let wickUp      = 0;
+            let wickDown    = 0;
 
-            if (Math.random() < cfg.jumpProb) {
-                const jumpDir   =   Math.random() < 0.50 ? -1 : 1;
-                ret             +=  jumpDir * cfg.jumpScale * (0.65 + Math.random() * 0.95);
+            if (cfg.model === "FED_PIVOT") {
+                regime *= 0.96;
+                if (sec === 0 || Math.random() < 0.04) regime = (Math.random() - 0.50) * cfg.vol * 1.15;
+                ret += regime + randn() * cfg.vol;
+
+                if (Math.random() < 0.028) {
+                    const sweepDir = Math.random() < 0.50 ? 1 : -1;
+                    const sweepMag = cfg.vol * (3.0 + Math.random() * 3.8);
+
+                    if (sweepDir > 0)   wickUp      = Math.max(wickUp,      sweepMag);
+                    else                wickDown    = Math.max(wickDown,    sweepMag);
+
+                    ret -= sweepDir * sweepMag * (0.28 + Math.random() * 0.30);
+                    if (Math.random() < 0.55) regime = -sweepDir * cfg.vol * (0.35 + Math.random() * 0.45);
+                }
+            } else if (cfg.model === "RISK_BAROMETER") {
+                if (riskOffLeft > 0) {
+                    riskOffLeft--;
+
+                    ret         +=  -cfg.vol * 0.42 + randn() * cfg.vol * 1.40;
+                    wickDown    =   Math.max(wickDown, Math.abs(randn()) * cfg.vol * 1.0);
+                } else {
+                    ret += cfg.vol * 0.084 + randn() * cfg.vol * 0.80;
+
+                    if (Math.random() < 0.015) {
+                        const drop  =   cfg.vol * (2.3 + Math.random() * 2.4);
+                        ret         -=  drop;
+                        wickDown    =   Math.max(wickDown, drop * 0.40);
+                        riskOffLeft =   4 + Math.floor(Math.random() * 4);
+                    }
+                }
+            } else if (cfg.model === "KILLER_PAIR") {
+                if (Math.random() < 0.06) {
+                    volMult = 0.72 + Math.random() * 0.85;
+                    regime  = (Math.random() - 0.50) * cfg.vol * 0.85;
+                }
+
+                const stepVol   =   cfg.vol * volMult;
+                ret             +=  regime + randn() * stepVol;
+
+                if (Math.random() < 0.048) {
+                    const w1 = stepVol * (2.0 + Math.random() * 2.8);
+                    const w2 = stepVol * (0.9 + Math.random() * 1.8);
+
+                    if (Math.random() < 0.50) {
+                        wickUp      = Math.max(wickUp,      w1);
+                        wickDown    = Math.max(wickDown,    w2);
+                    } else {
+                        wickDown    = Math.max(wickDown,    w1);
+                        wickUp      = Math.max(wickUp,      w2);
+                    }
+                }
+            } else if (cfg.model === "SNB_PEG") {
+                if (!depegged && sec === depegSec) {
+                    depegged    =   true;
+                    depegDir    =   Math.random() < 0.50 ? -1 : 1;
+                    const shock =   0.0012 + Math.random() * 0.0014;
+                    ret         +=  depegDir * shock;
+
+                    if (depegDir > 0)   wickUp      = Math.max(wickUp,      shock * 0.35);
+                    else                wickDown    = Math.max(wickDown,    shock * 0.35);
+
+                    regime = depegDir * (0.000014 + Math.random() * 0.000016);
+                } else if (!depegged) {
+                    const dev   =   (prev - cfg.base) / cfg.base;
+                    ret         +=  -dev * 0.18 + randn() * cfg.vol;
+                } else {
+                    regime  *= 0.985;
+                    ret     += regime + randn() * (cfg.vol * 4.0);
+
+                    if (Math.random() < 0.025) {
+                        const jDir  =   Math.random() < 0.60 ? depegDir : -depegDir;
+                        ret         +=  jDir * 0.0005 * (0.7 + Math.random() * 0.7);
+                    }
+                }
+            } else if (cfg.model === "CARRY_TRAP") {
+                regime *= 0.95;
+                if (Math.random() < 0.04) regime = (Math.random() - 0.50) * cfg.vol * 0.75;
+                ret += regime + randn() * cfg.vol;
+
+                if (Math.random() < 0.020) {
+                    const jDir = Math.random() < 0.58 ? -1 : 1;
+                    const jMag = cfg.vol * (2.0 + Math.random() * 2.4);
+
+                    ret += jDir * jMag;
+
+                    if (jDir < 0)   wickDown    = Math.max(wickDown,    jMag * 0.35);
+                    else            wickUp      = Math.max(wickUp,      jMag * 0.35);
+                }
+            } else if (cfg.model === "LIRA_MELTDOWN") {
+                regime *= 0.95;
+
+                if (Math.random() < 0.06) {
+                    volMult = 0.75 + Math.random() * 0.85;
+                    regime  = (Math.random() - 0.50) * cfg.vol * 0.85;
+                }
+
+                const stepVol   =   cfg.vol * volMult;
+                ret             +=  regime + randn() * stepVol;
+
+                if (Math.random() < 0.028) {
+                    const jDir = Math.random() < 0.56 ? -1 : 1;
+                    const jMag = stepVol * (2.2 + Math.random() * 3.0);
+
+                    ret += jDir * jMag;
+
+                    if (jDir > 0)   wickUp      = Math.max(wickUp,      jMag * 0.65);
+                    else            wickDown    = Math.max(wickDown,    jMag * 0.45);
+                }
             }
 
-            close = Math.max(cfg.base * 0.4, close * (1 + ret));
+            ret     = Math.max(-0.0040, Math.min(0.0040, ret));
+            close   = Math.max(cfg.base * 0.4, prev * (1 + ret));
 
-            if (close > high) high = close;
-            if (close < low)  low  = close;
+            const tickHigh  = Math.max(prev, close) * (1 + Math.min(0.0030, wickUp));
+            const tickLow   = Math.max(cfg.base * 0.4, Math.min(prev, close) * (1 - Math.min(0.0030, wickDown)));
 
-            ticks.push({high, low, close});
+            if (tickHigh    > high) high    = tickHigh;
+            if (tickLow     < low)  low     = tickLow;
+
+            ticks.push({high, low, close, tickHigh, tickLow});
         }
 
         candles.push({open, high, low, close, ticks});
         price = close;
     }
 
-    return {candles, swapLong: cfg.swapLong, swapShort: cfg.swapShort, spread: cfg.spread};
+    return {candles, base: cfg.base, swapLong: cfg.swapLong, swapShort: cfg.swapShort, spread: cfg.spread, swapScaled: true};
 }
 
 function getVisibleFxCandles(candles, secIdx) {
@@ -1624,49 +1752,50 @@ function getVisibleFxCandles(candles, secIdx) {
 }
 
 function calcFxPortfolioState(run, secIdx) {
-    const visible   = getVisibleFxCandles(run.candles, secIdx);
-    const price     = visible[visible.length - 1].close;
-    const elapsed   = secIdx + 1;
-    let totalMargin = 0;
-    let totalPnl    = 0;
-    let totalSwap   = 0;
+    const clampedSec    = Math.min(299, Math.max(0, secIdx));
+    const curCandle     = run.candles[Math.floor(clampedSec / 5)];
+    const tk            = curCandle.ticks?.[clampedSec % 5] || curCandle;
+    const price         = tk.close ?? curCandle.close;
+    const elapsed       = clampedSec + 1;
+    const swapScaled    = run.swapScaled !== false;
+    let totalMargin     = 0;
+    let totalPnl        = 0;
+    let worstPnl        = 0;
+    let totalSwap       = 0;
+    let notionalPerP    = 0;
+    let notionalSum     = 0;
 
     for (const pos of run.positions) {
+        if (pos.openSec > clampedSec) continue;
+
         const dir       = pos.side === "LONG" ? 1 : -1;
         const swapRate  = pos.side === "LONG" ? run.swapLong : run.swapShort;
-        const move      = ((price - pos.entryPrice) / pos.entryPrice) * dir;
-        const posPnl    = pos.bet * pos.leverage * move;
-        const posSwap   = pos.bet * swapRate * Math.max(0, elapsed - pos.openSec);
+        const worstP    = dir === 1 ? (tk.tickLow ?? price) : (tk.tickHigh ?? price);
+        const move      = ((price  - pos.entryPrice) / pos.entryPrice) * dir;
+        const worstMove = ((worstP - pos.entryPrice) / pos.entryPrice) * dir;
+        const swapBase  = swapScaled ? pos.bet * pos.leverage : pos.bet;
 
-        totalMargin += pos.bet;
-        totalPnl    += posPnl;
-        totalSwap   += posSwap;
+        totalMargin     += pos.bet;
+        totalPnl        += pos.bet  * pos.leverage  * move;
+        worstPnl        += pos.bet  * pos.leverage  * worstMove;
+        totalSwap       += swapBase * swapRate      * Math.max(0, elapsed - pos.openSec);
+        notionalPerP    += (pos.bet * pos.leverage  * dir) / pos.entryPrice;
+        notionalSum     += pos.bet  * pos.leverage  * dir;
     }
 
     const swapTotal     = Math.round(totalSwap);
     const rawEquity     = totalMargin + totalPnl + swapTotal;
+    const worstEquity   = totalMargin + worstPnl + swapTotal;
     const marginCut     = totalMargin * 0.15;
     const takeProfit    = totalMargin * 4;
-    let weightedEntry   = 0;
-    let weightedLiq     = 0;
-
-    if (totalMargin > 0) {for (const pos of run.positions) {
-            const dir       =   pos.side === "LONG" ? 1 : -1;
-            const liqPrice  =   pos.entryPrice * (1 - dir * (0.85 / pos.leverage));
-            const w         =   pos.bet / totalMargin;
-            weightedEntry   +=  pos.entryPrice * w;
-            weightedLiq     +=  liqPrice * w;
-    }}
+    const weightedEntry = notionalPerP !== 0 ? (notionalSum / notionalPerP) : 0;
+    const weightedLiq   = notionalPerP !== 0 ? Math.max(0, (notionalSum - 0.85 * totalMargin - swapTotal) / notionalPerP) : 0;
 
     return {
-        price,
-        totalMargin,
-        swapTotal,
-        weightedEntry,
-        weightedLiq,
+        price, totalMargin, swapTotal, weightedEntry, weightedLiq,
         equity          : Math.min(takeProfit, Math.max(0, Math.round(rawEquity))),
-        liquidated      : totalMargin > 0 && rawEquity <= marginCut,
-        takeProfitHit   : totalMargin > 0 && rawEquity >= takeProfit
+        liquidated      : totalMargin > 0 && (worstEquity   <= marginCut || rawEquity <= marginCut),
+        takeProfitHit   : totalMargin > 0 && rawEquity      >= takeProfit
     };
 }
 
@@ -1941,8 +2070,10 @@ async function placeForexOrder(side) {
     try {
         if (!casinoFxRun || casinoFxRun.done) {
             if (!currentUser) {
-                const sim       = generateClientFxPath(casinoFxPair, side);
-                const openPrice = sim.candles[0].open;
+                const sim           = generateClientFxPath(casinoFxPair);
+                const dir           = side === "LONG" ? 1 : -1;
+                const entryPrice    = sim.base * (1 + dir * sim.spread);
+                const initPrice     = sim.candles[0].ticks?.[0]?.close ?? sim.candles[0].close;
 
                 casinoFxRun = {
                     sessionId       : null,
@@ -1951,12 +2082,13 @@ async function placeForexOrder(side) {
                     swapLong        : sim.swapLong,
                     swapShort       : sim.swapShort,
                     spread          : sim.spread,
+                    swapScaled      : sim.swapScaled,
                     sec             : 0,
-                    currentPrice    : openPrice,
-                    positions       : [{side, leverage: casinoFxLeverage, bet, entryPrice: openPrice, openSec: 0}],
+                    currentPrice    : initPrice,
+                    positions       : [{side, leverage: casinoFxLeverage, bet, entryPrice, openSec: 0}],
                     totalMargin     : bet,
-                    entryPrice      : openPrice,
-                    liqPrice        : openPrice * (1 - (side === "LONG" ? 1 : -1) * (0.85 / casinoFxLeverage)),
+                    entryPrice,
+                    liqPrice        : entryPrice * (1 - dir * (0.85 / casinoFxLeverage)),
                     equity          : bet,
                     swapTotal       : 0,
                     payout          : 0,
@@ -1975,8 +2107,10 @@ async function placeForexOrder(side) {
 
                 if (!res?.session) return;
 
-                const s         = res.session;
-                const openPrice = s.candles[0].open;
+                const s             = res.session;
+                const dir           = side === "LONG" ? 1 : -1;
+                const entryPrice    = s.positions[0]?.entryPrice ?? s.candles[0].open;
+                const initPrice     = s.candles[0].ticks?.[0]?.close ?? s.candles[0].close;
 
                 casinoFxRun = {
                     sessionId       : s.sessionId,
@@ -1985,12 +2119,13 @@ async function placeForexOrder(side) {
                     swapLong        : s.swapLong,
                     swapShort       : s.swapShort,
                     spread          : s.spread,
+                    swapScaled      : s.swapScaled !== false,
                     sec             : 0,
-                    currentPrice    : openPrice,
+                    currentPrice    : initPrice,
                     positions       : s.positions,
                     totalMargin     : s.totalMargin,
-                    entryPrice      : openPrice,
-                    liqPrice        : openPrice * (1 - (side === "LONG" ? 1 : -1) * (0.85 / casinoFxLeverage)),
+                    entryPrice,
+                    liqPrice        : entryPrice * (1 - dir * (0.85 / casinoFxLeverage)),
                     equity          : s.totalMargin,
                     swapTotal       : 0,
                     payout          : 0,
@@ -1999,13 +2134,14 @@ async function placeForexOrder(side) {
                 };
             }
 
-            const initState         = calcFxPortfolioState(casinoFxRun, 0);
-            casinoFxRun.equity      = initState.equity;
-            casinoFxRun.swapTotal   = initState.swapTotal;
-            casinoFxRun.entryPrice  = initState.weightedEntry;
-            casinoFxRun.liqPrice    = initState.weightedLiq;
+            const initState             = calcFxPortfolioState(casinoFxRun, 0);
+            casinoFxRun.currentPrice    = initState.price;
+            casinoFxRun.equity          = initState.equity;
+            casinoFxRun.swapTotal       = initState.swapTotal;
+            casinoFxRun.entryPrice      = initState.weightedEntry;
+            casinoFxRun.liqPrice        = initState.weightedLiq;
 
-            if (initState.liquidated) {
+            if (initState.liquidated || initState.takeProfitHit) {
                 await settleForexPosition(0);
                 return;
             }
@@ -2043,13 +2179,14 @@ async function placeForexOrder(side) {
                 casinoFxRun.totalMargin = res.session.totalMargin;
             }
 
-            const nextState         = calcFxPortfolioState(casinoFxRun, curSec);
-            casinoFxRun.equity      = nextState.equity;
-            casinoFxRun.swapTotal   = nextState.swapTotal;
-            casinoFxRun.entryPrice  = nextState.weightedEntry;
-            casinoFxRun.liqPrice    = nextState.weightedLiq;
+            const nextState             = calcFxPortfolioState(casinoFxRun, curSec);
+            casinoFxRun.currentPrice    = nextState.price;
+            casinoFxRun.equity          = nextState.equity;
+            casinoFxRun.swapTotal       = nextState.swapTotal;
+            casinoFxRun.entryPrice      = nextState.weightedEntry;
+            casinoFxRun.liqPrice        = nextState.weightedLiq;
 
-            if (nextState.liquidated) await settleForexPosition(curSec);
+            if (nextState.liquidated || nextState.takeProfitHit) await settleForexPosition(curSec);
         }
     } finally {
         casinoBusy = false;
@@ -2135,9 +2272,10 @@ document.querySelectorAll(".fx-pair-btn").forEach(btn => {btn.addEventListener("
 })});
 
 document.querySelectorAll(".fx-lev-btn").forEach(btn => {btn.addEventListener("click", () => {
-        if (casinoBusy || (casinoFxRun && !casinoFxRun.done)) return;
-        casinoFxLeverage = Number(btn.dataset.fxLev);
-        renderForexUI();
+    if (casinoBusy) return;
+
+    casinoFxLeverage = Number(btn.dataset.fxLev);
+    renderForexUI();
 })});
 
 document.getElementById("fx-long-btn")?.    addEventListener("click", () => placeForexOrder("LONG"));
