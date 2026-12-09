@@ -1793,14 +1793,6 @@ serve(async (req) => {
                 }
             };
 
-            const getCharacterNameVariants = (name) => {
-                const trimmed = String(name || "").trim();
-                if (!trimmed) return [];
-
-                const words = trimmed.split(/\s+/);
-                return words.length === 2 ? [trimmed, `${words[1]} ${words[0]}`] : [trimmed];
-            };
-
             const checkLexicalRule = (rawStrings, lexParts) => {
                 if (!rawStrings || !Array.isArray(lexParts) || !lexParts.length) return false;
 
@@ -1850,14 +1842,14 @@ serve(async (req) => {
                     rule === "INT_ERA_TAG"          ||
                     rule === "INT_STUDIO_FRANCHISE" ||
                     rule === "INT_STUDIO_TAG")          return Boolean(prompt.idxsA?.has(idxSetItem))   &&  Boolean(prompt.idxsB?.has(idxSetItem));
-                if (rule === "INT_LEX_GENRE")           return hasGenre(target, prompt.genre)           &&  checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
-                if (rule === "INT_LEX_SOURCE")          return target.source === prompt.source          &&  checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
+                if (rule === "INT_LEX_GENRE")           return hasGenre(target, prompt.genre)           &&  checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexParts);
+                if (rule === "INT_LEX_SOURCE")          return target.source === prompt.source          &&  checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexParts);
                 if (rule === "INT_LEX_ERA"          ||
                     rule === "INT_LEX_STUDIO"       ||
                     rule === "INT_LEX_FRANCHISE"    ||
-                    rule === "INT_LEX_TAG")             return Boolean(prompt.idxs?.has(idxSetItem))    &&  checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
+                    rule === "INT_LEX_TAG")             return Boolean(prompt.idxs?.has(idxSetItem))    &&  checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexParts);
                 if (rule === "LEX"                  ||
-                    rule === "LEX_COMBO")               return                                              checkLexicalRule(prompt.kind === "PERSON" ? getCharacterNameVariants(target.name) : [target.romaji, target.english], prompt.lexParts);
+                    rule === "LEX_COMBO")               return                                              checkLexicalRule(prompt.kind === "PERSON" ? [target.name] : [target.romaji, target.english], prompt.lexParts);
 
                 return false;
             };

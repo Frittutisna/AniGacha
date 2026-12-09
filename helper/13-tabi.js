@@ -143,6 +143,11 @@ function tabiIsLexicalPrompt(prompt) {
     return String(prompt.rule || "").startsWith("LEX") || String(prompt.rule || "").startsWith("INT_LEX_");
 }
 
+function tabiIsPositionalPrompt(prompt) {
+    if (!prompt || !Array.isArray(prompt.lexParts)) return false;
+    return prompt.lexParts.some(lp => TABI_LEX_POSITIONAL.includes(lp.type));
+}
+
 function tabiHashSeed(str) {
     let h = 1779033703 ^ str.length;
 
@@ -343,24 +348,7 @@ function tabiGetCharLexMeta(c) {
     const trimmed = String(c.name || "").trim();
     if (!trimmed) return (c._tabiLexMeta = []);
 
-    const words = trimmed.split(/\s+/);
-    const m1    = tabiComputeLexMeta(trimmed);
-
-    if (words.length === 2) {
-        const swapped   = `${words[1]} ${words[0]}`;
-        const m2        = {
-            wc      : m1.wc,
-            flags   : m1.flags,
-            first   : tabiFirstAlphaCode    (swapped),
-            last    : tabiLastAlphaCode     (swapped),
-            mask    : m1.mask,
-            upper   : swapped.toUpperCase   ()
-        };
-
-        return (c._tabiLexMeta = [m1, m2]);
-    }
-
-    return (c._tabiLexMeta = [m1]);
+    return (c._tabiLexMeta = [tabiComputeLexMeta(trimmed)]);
 }
 
 function tabiGetAnimeLexMeta(a) {
@@ -1817,6 +1805,7 @@ function tabiFindClosestFuzzyMatch(rawInput, prompt) {
 
     const qLen          = normQuery.length;
     const candidates    = tabiGetCandidatePool(prompt);
+    const allowSwapped  = !tabiIsPositionalPrompt(prompt);
     let bestTitle       = null;
     let bestTier        = 3;
     let bestScore       = Infinity;
@@ -1824,7 +1813,7 @@ function tabiFindClosestFuzzyMatch(rawInput, prompt) {
     for (let i = 0; i < candidates.length; i++) {
         const cand  = candidates[i];
         const title = cand.title;
-        const norms = cand.norms;
+        const norms = allowSwapped ? cand.norms : null;
 
         if (norms) {
             for (let k = 0; k < norms.length; k++) {
@@ -1880,7 +1869,7 @@ function tabiFindClosestFuzzyMatch(rawInput, prompt) {
     for (let i = 0; i < candidates.length; i++) {
         const cand  = candidates[i];
         const title = cand.title;
-        const norms = cand.norms || [cand.norm];
+        const norms = (allowSwapped && cand.norms) ? cand.norms : [cand.norm];
 
         for (let k = 0; k < norms.length; k++) {
             const n = norms[k];
@@ -1986,8 +1975,10 @@ function tabiFindMatchingCharacters(rawInput, prompt) {
     const bucket = tabiEnsureCharNormIndex().get(q);
     if (!bucket) return [];
 
-    const matcher = tabiCompilePromptMatcher(prompt);
-    return bucket.filter(matcher);
+    const matcher       = tabiCompilePromptMatcher  (prompt);
+    const allowSwapped  = !tabiIsPositionalPrompt   (prompt);
+
+    return allowSwapped ? bucket.filter(matcher) : bucket.filter(c => tabiNormalizeText(c.name) === q && matcher(c));
 }
 
 function tabiFindExactMatch(rawInput, prompt) {
@@ -2212,6 +2203,7 @@ function tabiGetSearchableAnswers(prompt, maxStep) {
         const totalChars    = characterPool.length;
         const tierTable     = tabiGetTierTable(totalChars, maxStep, "PERSON");
         const dedupedByPair = new Map();
+        const allowSwapped  = !tabiIsPositionalPrompt(prompt);
 
         for (let i = 0; i < totalChars; i++) {
             const c = characterPool[i];
@@ -2224,9 +2216,10 @@ function tabiGetSearchableAnswers(prompt, maxStep) {
                 ? (titleLang === "EN" ? animeObj.english : animeObj.romaji)
                 : (titleLang === "EN" ? (c.animeEnglish || c.animeRomaji || "") : (c.animeRomaji || c.animeEnglish || ""));
 
-            const label     = animeName ? `${c.name} from ${animeName}` : c.name;
-            const norms     = [...new Set([...tabiGetCharacterNameVariants(c.name).map(tabiNormalizeText), tabiNormalizeText(label)].filter(Boolean))];
-            const pairKey   = `${tabiNormalizeText(c.name)}|${tabiNormalizeText(animeName)}`;
+            const label         = animeName ? `${c.name} from ${animeName}` : c.name;
+            const nameVariants  = allowSwapped ? tabiGetCharacterNameVariants(c.name) : [c.name];
+            const norms         = [...new Set([...nameVariants.map(tabiNormalizeText), tabiNormalizeText(label)].filter(Boolean))];
+            const pairKey       = `${tabiNormalizeText(c.name)}|${tabiNormalizeText(animeName)}`;
 
             dedupedByPair.set(pairKey, {label, tier, norms});
         }
