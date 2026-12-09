@@ -1349,7 +1349,7 @@ function ensureRouletteWheelBuilt() {
     const sliceDeg  = 360 / ROULETTE_WHEEL_ORDER.length;
     const outerR    = 99;
     const innerR    = 48;
-    const labelR    = 83;
+    const labelR    = 91;
     const parts     = [];
 
     ROULETTE_WHEEL_ORDER.forEach((num, idx) => {
@@ -1383,8 +1383,12 @@ function ensureRouletteWheelBuilt() {
     casinoRlWheelBuilt  = true;
 }
 
-let casinoRlDomCache    = null;
-let casinoRlLastBallTop = null;
+const ROULETTE_TRACK_TOP_RATIO  = 0.035;
+const ROULETTE_POCKET_TOP_RATIO = 0.20;
+
+let casinoRlDomCache        = null;
+let casinoRlLastBallTop     = null;
+let casinoRlBallTopRatio    = ROULETTE_TRACK_TOP_RATIO;
 
 function getRouletteDom() {
     if (casinoRlDomCache && casinoRlDomCache.wheelEl) return casinoRlDomCache;
@@ -1412,14 +1416,26 @@ function setRouletteWheelPose(wheelDeg, ballDeg, ballTopPx, dom = null) {
     }
 }
 
+function syncRouletteBallPosition(dom = null) {
+    const d         = dom || getRouletteDom();
+    const container = d.wheelEl?.parentElement;
+    const size      = container ? container.offsetWidth : 0;
+
+    if (!size) return;
+    setRouletteWheelPose(casinoRlWheelAngle, casinoRlBallAngle, Math.round(size * casinoRlBallTopRatio), d);
+}
+
+window.addEventListener("resize", () => {if (!casinoBusy) syncRouletteBallPosition()});
+
 function startRouletteFreeSpin() {
     cancelAnimationFrame(casinoRlAnimRafId);
 
-    const dom       = getRouletteDom();
-    const container = dom.wheelEl?.parentElement;
-    const size      = container ? container.offsetWidth : 288;
-    const trackTop  = Math.round(size * 0.045);
-    let lastTime    = performance.now();
+    const dom               = getRouletteDom();
+    const container         = dom.wheelEl?.parentElement;
+    const size              = container ? container.offsetWidth : 520;
+    const trackTop          = Math.round(size * ROULETTE_TRACK_TOP_RATIO);
+    casinoRlBallTopRatio    = ROULETTE_TRACK_TOP_RATIO;
+    let lastTime            = performance.now();
 
     const step = (now) => {
         const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -1440,9 +1456,10 @@ function animateRouletteSpin(targetPocket) {
 
     const dom               = getRouletteDom();
     const container         = dom.wheelEl?.parentElement;
-    const size              = container ? container.offsetWidth : 288;
-    const trackTop          = Math.round(size * 0.045);
-    const pocketTop         = Math.round(size * 0.195);
+    const size              = container ? container.offsetWidth : 520;
+    const trackTop          = Math.round(size * ROULETTE_TRACK_TOP_RATIO);
+    const pocketTop         = Math.round(size * ROULETTE_POCKET_TOP_RATIO);
+    const bounceAmp         = size * 0.038;
     const pocketIdx         = Math.max(0, ROULETTE_WHEEL_ORDER.indexOf(targetPocket));
     const sliceDeg          = 360 / ROULETTE_WHEEL_ORDER.length;
     const pocketOffsetDeg   = pocketIdx * sliceDeg;
@@ -1479,7 +1496,7 @@ function animateRouletteSpin(targetPocket) {
             } else if (t < settleStart) {
                 const p             = (t - dropStart) / (settleStart - dropStart);
                 const dropEase      = 1 - Math.pow(1 - p, 2);
-                const bounce        = Math.abs(Math.sin(p * Math.PI * 2.5)) * (1 - p) * 11;
+                const bounce        = Math.abs(Math.sin(p * Math.PI * 2.5)) * (1 - p) * bounceAmp;
                 curBall             = startBall + (endBall - startBall) * (0.78 + dropEase * 0.19);
                 curTop              = trackTop + (pocketTop - trackTop) * dropEase - bounce;
             } else {
@@ -1497,8 +1514,9 @@ function animateRouletteSpin(targetPocket) {
 
             if (t < 1) casinoRlAnimRafId = requestAnimationFrame(step);
             else {
-                casinoRlWheelAngle  = ((endWheel % 360) + 360) % 360;
-                casinoRlBallAngle   = (casinoRlWheelAngle + pocketOffsetDeg) % 360;
+                casinoRlWheelAngle      = ((endWheel % 360) + 360) % 360;
+                casinoRlBallAngle       = (casinoRlWheelAngle + pocketOffsetDeg) % 360;
+                casinoRlBallTopRatio    = ROULETTE_POCKET_TOP_RATIO;
 
                 setRouletteWheelPose    (casinoRlWheelAngle, casinoRlBallAngle, pocketTop, dom);
                 resolve                 ();
@@ -1532,6 +1550,8 @@ function ensureRouletteNumberGridBuilt() {
 function renderRouletteUI() {
     ensureRouletteWheelBuilt        ();
     ensureRouletteNumberGridBuilt   ();
+
+    if (!casinoBusy) syncRouletteBallPosition();
 
     const betInput      = document.getElementById("rl-bet-input");
     const spinBtn       = document.getElementById("rl-spin-btn");
@@ -1588,7 +1608,7 @@ function renderRouletteUI() {
         const label                                     = colorLabels[resultColor] || resultColor;
 
         if (readoutEl) {
-            readoutEl.className         = `absolute w-24 h-24 sm:w-28 sm:h-28 rounded-full flex flex-col items-center justify-center pointer-events-none transition-all ${colorStyles[resultColor] || ""}`;
+            readoutEl.className         = `absolute w-[38%] h-[38%] rounded-full flex flex-col items-center justify-center pointer-events-none transition-all ${colorStyles[resultColor] || ""}`;
             pocketNumEl.textContent     = pocket;
             pocketColEl.textContent     = label;
         }
