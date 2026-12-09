@@ -764,9 +764,10 @@ function tabiGetDailyPrompts(jstDate, customSeedKey = null, forcedDow = null) {
                 const forwardKey    = `${catA}_${catB}`;
                 const reverseKey    = `${catB}_${catA}`;
                 const isReverse     = !INTERSECTION_SPECS[forwardKey];
+                const ruleKey       = isReverse ? reverseKey : forwardKey;
 
-                const ruleKey                   = isReverse ? reverseKey        : forwardKey;
-                const [firstMeta, secondMeta]   = isReverse ? [metaB, metaA]    : [metaA, metaB];
+                if (!INTERSECTION_SPECS[ruleKey]) continue;
+                const [firstMeta, secondMeta] = isReverse ? [metaB, metaA] : [metaA, metaB];
 
                 intersectionBuilders.push(() => {
                     const item1 = pick(firstMeta    .pool);
@@ -1361,6 +1362,11 @@ function tabiFindClosestFuzzyMatch(rawInput, prompt) {
     return bestTitle;
 }
 
+function tabiHasFranchiseComponent(prompt) {
+    if (!prompt) return false;
+    return Boolean(prompt.franchise) || String(prompt.rule || "").includes("FRANCHISE");
+}
+
 function tabiFindMatchingCharacters(rawInput, prompt) {
     const q = tabiNormalizeText(rawInput);
     if (!q || !prompt || prompt.kind !== "PERSON") return [];
@@ -1433,23 +1439,24 @@ async function tabiSubmitAnswer(timedOut = false) {
             const matches = tabiFindMatchingCharacters(rawText, prompt);
 
             if (matches.length >= 1) {
-                tabiDisambigState = {
-                    qKey,
-                    charName    : matches[0].name,
-                    candidates  : matches
-                };
+                if (tabiHasFranchiseComponent(prompt)) selectedId = matches[matches.length - 1].uniqueKey;
+                else {
+                    tabiDisambigState = {
+                        qKey,
+                        charName    : matches[0].name,
+                        candidates  : matches
+                    };
 
-                tabiAddTimerSeconds(EXTRA_TIME_BONUS);
-                tabiQuestionReadyAt = performance.now();
+                    tabiAddTimerSeconds(EXTRA_TIME_BONUS);
+                    tabiQuestionReadyAt = performance.now();
 
-                const inputEl = document.getElementById("tabi-answer-input");
-                if (inputEl) inputEl.value = "";
+                    const inputEl = document.getElementById("tabi-answer-input");
+                    if (inputEl) inputEl.value = "";
 
-                tabiRender();
-                return;
-            }
-
-            selectedId = null;
+                    tabiRender();
+                    return;
+                }
+            } else selectedId = null;
         } else selectedId = tabiFindExactMatch(rawText, prompt);
     }
 

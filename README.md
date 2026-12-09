@@ -223,7 +223,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
 
 ### Banners
 
-All summons execute as **10-pulls**
+All summons execute as **10-pulls**, with the first slot re-normalizing the probability values amongst the valid rarity tiers
 
 <table>
     <thead>
@@ -874,7 +874,7 @@ $$E(s) = M_{\text{total}} + \sum_{i} \text{bet}_i \cdot L_i \cdot d_i \left(\fra
 Each question starts with **30 seconds** on the indigo timer:
 
 * **Intersectionals**: Multi-attribute questions adds **15 seconds** to the timer
-* **Verification**: On Character questions, entering a valid character name adds **15 seconds** to the timer and prompts *"Which anime is [Character] from?"* to confirm the source before awarding movement
+* **Verification**: On Character questions without Franchise components, entering a valid character name adds **15 seconds** to the timer and prompts *"Which anime is [Character] from?"* to confirm the source before awarding movement
 * **Overflow**: Whenever the timer exceeds **30 seconds**, a second green timer renders on top of the indigo timer and depletes first before the base 30-second begins draining
 
 ### Movement

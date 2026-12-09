@@ -8,12 +8,12 @@ const corsHeaders = {
 
 const RARITIES = [
     {tier: "SSR",   spawn: 0.00125, sparkCost: 1000,    sellValue: 256},
-    {tier: "SR",    spawn: 0.00250, sparkCost: 800,     sellValue: 128},
-    {tier: "S",     spawn: 0.00500, sparkCost: 400,     sellValue: 64},
-    {tier: "A",     spawn: 0.02000, sparkCost: 200,     sellValue: 32},
+    {tier: "SR",    spawn: 0.00250, sparkCost: 600,     sellValue: 128},
+    {tier: "S",     spawn: 0.00500, sparkCost: 300,     sellValue: 64},
+    {tier: "A",     spawn: 0.02000, sparkCost: 175,     sellValue: 32},
     {tier: "B",     spawn: 0.04000, sparkCost: 100,     sellValue: 16},
-    {tier: "C",     spawn: 0.08000, sparkCost: 80,      sellValue: 8},
-    {tier: "D",     spawn: 0.16000, sparkCost: 40,      sellValue: 4},
+    {tier: "C",     spawn: 0.08000, sparkCost: 60,      sellValue: 8},
+    {tier: "D",     spawn: 0.16000, sparkCost: 30,      sellValue: 4},
     {tier: "E",     spawn: 0.32000, sparkCost: 20,      sellValue: 2},
     {tier: "F",     spawn: 0.37125, sparkCost: 10,      sellValue: 1},
 ];
@@ -2036,7 +2036,7 @@ serve(async (req) => {
                             const metaA = CATEGORY_META[catA];
                             const metaB = CATEGORY_META[catB];
 
-                            if (!metaA.pool.length || !metaB.pool.length) continue;
+                            if (!metaA.pool.length || !metaB.pool.length || (catA === "SOURCE" && catB === "FRANCHISE") || (catA === "FRANCHISE" && catB === "SOURCE")) continue;
                             const isReverse = REVERSE_PAIRS.has(`${catA}_${catB}`);
 
                             const [firstCat,    secondCat]  = isReverse ? [catB,    catA]   : [catA,    catB];
@@ -2131,10 +2131,11 @@ serve(async (req) => {
                     const char = gameData.charMap.get(uniqueKey);
                     if (!char) throw new Error("Character not found");
 
-                    let charIdx = char.charIdx;
+                    let charIdx         = char.charIdx;
+                    const hasFranchise  = Boolean(prompt.franchise) || String(prompt.rule || "").includes("FRANCHISE");
 
-                    if (!checkPromptRule(prompt, char, charIdx))    throw new Error("Wrong character");
-                    if (body.disambiguated !== true)                throw new Error("Specify the anime this character is from");
+                    if (!checkPromptRule(prompt, char, charIdx))        throw new Error("Wrong character");
+                    if (!hasFranchise && body.disambiguated !== true)   throw new Error("Specify the anime this character is from");
 
                     const normTargetName    = String(char.name || "").trim().toLowerCase();
                     const targetAnimeTitles = new Set([char.romaji, char.english].filter(Boolean).map(t => t.trim().toLowerCase()));
@@ -2142,8 +2143,8 @@ serve(async (req) => {
                     for (const candidate of gameData.charMap.values()) {
                         if (candidate.charIdx <= charIdx || (String(candidate.name || "").trim().toLowerCase() !== normTargetName)) continue;
 
-                        const sharesAnime = candidate.animeId === char.animeId || [candidate.romaji, candidate.english].filter(Boolean).some(t => targetAnimeTitles.has(t.trim().toLowerCase()));
-                        if (sharesAnime && checkPromptRule(prompt, candidate, candidate.charIdx)) charIdx = candidate.charIdx;
+                        const sharesScope = hasFranchise || candidate.animeId === char.animeId || [candidate.romaji, candidate.english].filter(Boolean).some(t => targetAnimeTitles.has(t.trim().toLowerCase()));
+                        if (sharesScope && checkPromptRule(prompt, candidate, candidate.charIdx)) charIdx = candidate.charIdx;
                     }
 
                     const rankRatio     = charIdx >= 0 ? (charIdx / Math.max(1, gameData.charList.length - 1)) : 0;
