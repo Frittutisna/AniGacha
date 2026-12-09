@@ -277,10 +277,12 @@ const THEMED_BANNERS = {
 const SUPABASE_URL          = "https://djypdxdgyxdisnnemmoc.supabase.co";
 const SUPABASE_ANON_KEY     = "sb_publishable_-VD_p41goDRfdkjmTJMTVQ_J_R4wNbR";
 const sb                    = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-const sharedUserId          = new URLSearchParams(window.location.search).get("share")?.trim() || null;
+const initialUrlParams      = new URLSearchParams(window.location.search);
+const sharedUserId          = initialUrlParams.get("share")?.trim() || null;
+const sharedUsername        = !sharedUserId ? (initialUrlParams.get("user")?.trim() || null) : null;
 let currentUser             = null;
 let lastDailyBannersPayload = null;
-let isSharedView            = Boolean(sharedUserId);
+let isSharedView            = Boolean(sharedUserId || sharedUsername);
 let viewerAnilistUsername   = null;
 let listBannerShowingThemed = false;
 

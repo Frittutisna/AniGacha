@@ -142,7 +142,7 @@ async function initDatabase() {
         tabiWarmUp();
 
         if (isSharedView) {
-            await loadSharedCollection(sharedUserId);
+            await loadSharedCollection(sharedUserId ? {userId: sharedUserId} : {username: sharedUsername});
 
             if (currentUser) await loadCloudSave(currentUser);
             else {

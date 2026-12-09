@@ -512,8 +512,8 @@ async function runBlackjackAction(subAction) {
 
 const CASINO_RULES_TEXT = {
     BLACKJACK   : "Uses your Deck Collection/basic cards for empty slots\nJokers are worth 0 and never bust\nDealer stands on ≥17s\n2-card Blackjack pays 3:2",
-    SYNERGY     : `Uses your 56-card Deck Collection; empty slots are unskinned for both sides\nYou draw 7 cards; Dealer draws ${7 + DW_HOUSE_EXTRA_CARDS} from an adaptive deck\nDealer reveals its 7 lowest-rank cards and synergy\nSwap cost increases by ${SYNERGY_SWAP_STEP} per-slot; swapped cards are discarded\nScores Card Synergy + best 5-card Poker Synergy (Jokers are wilds)\nHigher net score wins 1:1; ties push`,
-    ROULETTE    : "Single-zero European wheel (0-36)\nRed/Black: 18 pockets, pays 1:1\nGreen/Numbers (1-6): 1 pocket, pays 35:1",
+    SYNERGY     : `Uses your Deck Collection/basic cards for empty slots\nYou draw 7 cards; Dealer draws ${7 + DW_HOUSE_EXTRA_CARDS} from an adaptive deck\nDealer reveals its 7 lowest-rank cards and synergy\nSwap cost increases by ${SYNERGY_SWAP_STEP} per-slot; swapped cards are discarded\nScores Card Synergy + best 5-card Poker Synergy (Jokers are wilds)\nHigher net score wins 1:1; ties push`,
+    ROULETTE    : "Single-zero European wheel (0-36)\nRed/Black: 18 pockets, pays 1:1\nGreen/Numbers: 1 pocket, pays 35:1",
     FX          : "Compressed 5-minute FX chart (60 5-second candles)\nBlue = Bullish, Red = Bearish\nEntry includes pair spread; swap accrues per second on notional size\nLoss-cut triggers at ≤15% equity\nTake-Profit auto-closes at 4x margin\nAdditional orders in a session must match your initial direction\nSettle anytime before 05:00 or hold until market close"
 };
 
@@ -740,7 +740,6 @@ function renderSynergyCardHTML(entry, {selectable = false, selected = false, hid
 
         return `
             <${tag} ${typeAttr} ${slotAttr}
-                title="${escapeHTML(`${fullRankSuit}\nUnskinned Card (0 Card Synergy)`)}"
                 class="w-full rounded-lg overflow-hidden ${emptyStyle.cardBg} ${emptyStyle.border} ${ringCls} ${cursorCls} text-white flex flex-col text-left">
                 <div class="overflow-hidden flex flex-col w-full h-full">
                     <div class="relative aspect-[3/4] w-full flex items-center justify-center select-none">

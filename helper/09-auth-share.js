@@ -1,10 +1,26 @@
-async function loadSharedCollection(targetUserId) {
-    const {data, error} = await sb.functions.invoke("AniGacha-Japan", {body: {action: "GET_SHARED_PROFILE", userId: targetUserId}});
+async function loadSharedCollection(target, {pushHistory = false, fallbackRedirect = !pushHistory} = {}) {
+    const reqBody = {action: "GET_SHARED_PROFILE"};
+
+    if      (typeof target === "string")    reqBody.userId      = target;
+    else if (target?.userId)                reqBody.userId      = target.userId;
+    else if (target?.username)              reqBody.username    = target.username;
+
+    const {data, error} = await sb.functions.invoke("AniGacha-Japan", {body: reqBody});
 
     if (error || !data?.profile) {
-        showAlertModal("Could not load shared collection; link may be invalid", "Share", () => {window.location.href = window.location.origin + window.location.pathname});
-        return;
+        const onClose = fallbackRedirect ? () => {window.location.href = window.location.origin + window.location.pathname} : null;
+        showAlertModal("Could not load shared collection; link or username may be invalid", "Share", onClose);
+
+        return false;
     }
+
+    isSharedView = true;
+
+    if (activeSparkBanner)      exitSparkMode       ();
+    if (activeFiftyFiftyBanner) exitFiftyFiftyMode  ();
+
+    document.getElementById("results-section")?.        classList.add("hidden");
+    document.getElementById("share-collection-btn")?.   classList.add("hidden");
 
     const profile   = data.profile;
     inventory       = profile.inventory                 || {};
@@ -12,6 +28,7 @@ async function loadSharedCollection(targetUserId) {
     playerDeck      = profile.deck && typeof profile.deck === "object" && !Array.isArray(profile.deck) ? {...profile.deck} : {};
     anilistUsername = profile.anilistUsername           || null;
     anilistAnimeIds = new Set((profile.anilistAnimeIds  || []).map(v => normalizeId(v)).filter(Boolean));
+    currentPage     = 1;
 
     rebuildAnilistEligibleKeys();
 
@@ -45,6 +62,11 @@ async function loadSharedCollection(targetUserId) {
         anilistLink.href        = `https://anilist.co/user/${encodeURIComponent(anilistUsername)}`;
 
         anilistLink.classList.remove("hidden");
+    } else {
+        anilistLink.textContent = "";
+        anilistLink.href        = "#";
+
+        anilistLink.classList.add("hidden");
     }
 
     const frame         = document.getElementById("shared-photo-frame");
@@ -60,10 +82,25 @@ async function loadSharedCollection(targetUserId) {
 
         img         .classList.remove   ("hidden");
         placeholder .classList.add      ("hidden");
+    } else {
+        img.src             = "";
+        img.style.cssText   = "";
+
+        img         .classList.add      ("hidden");
+        placeholder .classList.remove   ("hidden");
+    }
+
+    if (pushHistory) {
+        const nextQuery = profile.displayName ? `?user=${encodeURIComponent(profile.displayName)}` : profile.userId ? `?share=${encodeURIComponent(profile.userId)}` : "";
+        if (nextQuery) window.history.pushState({}, "", `${window.location.origin}${window.location.pathname}${nextQuery}`);
     }
 
     if (typeof syncPageNavigation === "function") syncPageNavigation("HOME");
+
     renderInventory();
+    window.scrollTo({top: 0, behavior: "instant"});
+
+    return true;
 }
 
 async function exitSharedCollection() {
@@ -140,6 +177,164 @@ document.getElementById("share-collection-btn")?.addEventListener("click", async
 });
 
 shareModal?.addEventListener("click", (e) => {if (e.target === shareModal) shareModal.classList.add("hidden")});
+
+const playerSearchModal     = document.getElementById("player-search-modal");
+const playerSearchInput     = document.getElementById("player-search-input");
+const playerSearchResults   = document.getElementById("player-search-results");
+let playerSearchDebounceId  = null;
+let playerSearchSeq         = 0;
+let playerSearchItems       = [];
+let playerSearchActiveIdx   = -1;
+
+function closePlayerSearchModal() {playerSearchModal?.classList.add("hidden")}
+
+function renderPlayerSearchMessage(msg) {
+    if (!playerSearchResults) return;
+    playerSearchResults.innerHTML = `<div class="py-4 text-center text-xs text-slate-500 dark:text-slate-400">${escapeHTML(msg)}</div>`;
+}
+
+function renderPlayerSearchList() {
+    if (!playerSearchResults) return;
+
+    if (!playerSearchItems.length) {
+        renderPlayerSearchMessage("No players found");
+        return;
+    }
+
+    playerSearchResults.innerHTML = playerSearchItems.map((p, idx) => {
+        const photo         = p.profilePhoto;
+        const char          = photo?.uniqueKey ? characterMap.get(photo.uniqueKey) : null;
+        const frameClass    = `w-8 h-8 rounded-lg overflow-hidden ${getRarityBgClass(photo?.tier)} ${getRarityBorderClass(photo?.tier)} flex items-center justify-center shrink-0`;
+
+        const avatarHtml = char && char.imageUrl
+            ? `<img src="${escapeHTML(char.imageUrl)}" alt="${escapeHTML(p.displayName)}" style="${escapeHTML(buildPhotoTransformStyle(photo))}" class="w-full h-full object-cover object-top pointer-events-none" />`
+            : `<span class="text-[10px] font-bold text-slate-500 dark:text-slate-400">?</span>`;
+
+        const activeCls     = idx === playerSearchActiveIdx ? "bg-indigo-600/15 dark:bg-indigo-500/20 border-indigo-500/40" : "border-transparent hover:bg-slate-100 dark:hover:bg-slate-800";
+        const anilistHtml   = p.anilistUsername ? `<div class="text-[11px] text-[#02A9FF] truncate leading-tight">AniList: ${escapeHTML(p.anilistUsername)}</div>` : "";
+
+        return `
+            <button type="button" data-player-idx="${idx}"
+                class="w-full p-1.5 rounded-lg border flex items-center gap-2.5 text-left transition ${activeCls}">
+                <span class="${frameClass}">${avatarHtml}</span>
+                <span class="min-w-0 flex-1">
+                    <div class="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">${escapeHTML(p.displayName)}</div>
+                    ${anilistHtml}
+                </span>
+            </button>
+        `;
+    }).join("");
+}
+
+async function runPlayerSearch(query) {
+    const seq = ++playerSearchSeq;
+    renderPlayerSearchMessage("Searching...");
+
+    const {data, error} = await sb.functions.invoke("AniGacha-Japan", {body: {action: "SEARCH_PLAYERS", query}});
+    if (seq !== playerSearchSeq) return;
+
+    if (error || !Array.isArray(data?.players)) {
+        playerSearchItems       = [];
+        playerSearchActiveIdx   = -1;
+
+        renderPlayerSearchMessage("Could not search players");
+        return;
+    }
+
+    playerSearchItems       = data.players;
+    playerSearchActiveIdx   = playerSearchItems.length > 0 ? 0 : -1;
+
+    renderPlayerSearchList();
+}
+
+async function navigateToSearchedPlayer(player) {
+    if (!player) return;
+
+    closePlayerSearchModal();
+    await loadSharedCollection({userId: player.userId, username: player.displayName}, {pushHistory: true, fallbackRedirect: false});
+}
+
+document.getElementById("player-search-btn")?.addEventListener("click", () => {
+    if (!databaseReady || !playerSearchModal || !playerSearchInput) return;
+
+    playerSearchInput.value = "";
+    playerSearchItems       = [];
+    playerSearchActiveIdx   = -1;
+
+    playerSearchModal.classList .remove ("hidden");
+    playerSearchInput           .focus  ();
+
+    runPlayerSearch("");
+});
+
+playerSearchModal?.addEventListener("click", (e) => {if (e.target === playerSearchModal) closePlayerSearchModal()});
+
+playerSearchInput?.addEventListener("input", () => {
+    clearTimeout(playerSearchDebounceId);
+
+    const q = playerSearchInput.value.trim();
+    playerSearchDebounceId = setTimeout(() => {runPlayerSearch(q)}, 200);
+});
+
+playerSearchInput?.addEventListener("keydown", async (e) => {
+    if (e.key === "ArrowDown") {
+        if (!playerSearchItems.length) return;
+        e.preventDefault();
+
+        playerSearchActiveIdx = (playerSearchActiveIdx + 1) % playerSearchItems.length;
+        renderPlayerSearchList();
+        playerSearchResults?.querySelector(`[data-player-idx="${playerSearchActiveIdx}"]`)?.scrollIntoView({block: "nearest"});
+
+        return;
+    }
+
+    if (e.key === "ArrowUp") {
+        if (!playerSearchItems.length) return;
+        e.preventDefault();
+
+        playerSearchActiveIdx = (playerSearchActiveIdx - 1 + playerSearchItems.length) % playerSearchItems.length;
+        renderPlayerSearchList();
+        playerSearchResults?.querySelector(`[data-player-idx="${playerSearchActiveIdx}"]`)?.scrollIntoView({block: "nearest"});
+
+        return;
+    }
+
+    if (e.key === "Enter") {
+        e.preventDefault();
+
+        if (playerSearchActiveIdx >= 0 && playerSearchItems[playerSearchActiveIdx]) {
+            await navigateToSearchedPlayer(playerSearchItems[playerSearchActiveIdx]);
+            return;
+        }
+
+        const raw = playerSearchInput.value.trim();
+
+        if (raw) {
+            closePlayerSearchModal();
+            await loadSharedCollection({username: raw}, {pushHistory: true, fallbackRedirect: false});
+        }
+    }
+});
+
+playerSearchResults?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-player-idx]");
+    if (!btn) return;
+
+    const idx = Number(btn.getAttribute("data-player-idx"));
+    if (Number.isInteger(idx) && playerSearchItems[idx]) await navigateToSearchedPlayer(playerSearchItems[idx]);
+});
+
+window.addEventListener("popstate", async () => {
+    if (!databaseReady) return;
+
+    const params    = new URLSearchParams(window.location.search);
+    const nextId    = params.get("share")?. trim() || null;
+    const nextUser  = params.get("user")?.  trim() || null;
+
+    if      (nextId)        await loadSharedCollection({userId: nextId},        {pushHistory: false, fallbackRedirect: false});
+    else if (nextUser)      await loadSharedCollection({username: nextUser},    {pushHistory: false, fallbackRedirect: false});
+    else if (isSharedView)  await exitSharedCollection();
+});
 
 async function loadCloudSave(user) {
     currentUser = user;

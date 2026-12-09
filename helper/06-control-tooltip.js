@@ -275,12 +275,13 @@ function initSortFilterDropdown() {
                 return;
             }
 
-            document.getElementById("deck-modal")?.         classList.add("hidden");
-            document.getElementById("share-modal")?.        classList.add("hidden");
-            document.getElementById("photo-modal")?.        classList.add("hidden");
-            document.getElementById("quiz-end-modal")?.     classList.add("hidden");
-            document.getElementById("sell-all-modal")?.     classList.add("hidden");
-            document.getElementById("tabi-abort-modal")?.   classList.add("hidden");
+            document.getElementById("deck-modal")?.             classList.add("hidden");
+            document.getElementById("player-search-modal")?.    classList.add("hidden");
+            document.getElementById("share-modal")?.            classList.add("hidden");
+            document.getElementById("photo-modal")?.            classList.add("hidden");
+            document.getElementById("quiz-end-modal")?.         classList.add("hidden");
+            document.getElementById("sell-all-modal")?.         classList.add("hidden");
+            document.getElementById("tabi-abort-modal")?.       classList.add("hidden");
         }
     });
 }

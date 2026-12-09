@@ -490,9 +490,10 @@ serve(async (req) => {
         const action    = body.action || "INIT";
 
         if (action === "GET_SHARED_PROFILE") {
-            const targetUserId = typeof body.userId === "string" ? body.userId.trim() : "";
+            const targetUserId      = typeof body.userId    === "string" ? body.userId      .trim() : "";
+            const targetUsername    = typeof body.username  === "string" ? body.username    .trim() : "";
 
-            if (!targetUserId) return new Response(JSON.stringify({error: "Missing userId"}), {
+            if (!targetUserId && !targetUsername) return new Response(JSON.stringify({error: "Missing userId or username"}), {
                 status  : 400,
                 headers : {...corsHeaders, "Content-Type": "application/json"}
             });
@@ -502,7 +503,20 @@ serve(async (req) => {
                 Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")
             );
 
-            const {data: row, error} = await adminClient.from("player_saves").select("save_data").eq("user_id", targetUserId).maybeSingle();
+            let row     = null;
+            let error   = null;
+
+            if (targetUserId) {
+                const res   = await adminClient.from("player_saves").select("user_id, save_data").eq("user_id", targetUserId).maybeSingle();
+                row         = res.data;
+                error       = res.error;
+            } else {
+                const escaped   = targetUsername.replace(/[\\%_]/g, "\\$&");
+                const res       = await adminClient.from("player_saves").select("user_id, save_data").ilike("save_data->>displayName", escaped).limit(5);
+                error           = res.error;
+                const rows      = Array.isArray(res.data) ? res.data : [];
+                row             = rows.find(r => r.save_data?.displayName === targetUsername) || rows[0] || null;
+            }
 
             if (error || !row?.save_data) return new Response(JSON.stringify({error: "Shared collection not found"}), {
                 status  : 404,
@@ -512,6 +526,7 @@ serve(async (req) => {
             const s = row.save_data;
 
             return new Response(JSON.stringify({profile: {
+                    userId          : row.user_id,
                     displayName     : s.displayName || "Player",
                     profilePhoto    : s.profilePhoto || null,
                     anilistUsername : s.anilistUsername || null,
@@ -520,6 +535,80 @@ serve(async (req) => {
                     lockedCards     : Array.isArray(s.lockedCards) ? s.lockedCards : [],
                     deck            : s.deck && typeof s.deck === "object" && !Array.isArray(s.deck) ? s.deck : {},
             }}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+        }
+
+        if (action === "SEARCH_PLAYERS") {
+            const rawQuery = typeof body.query === "string" ? body.query.trim().slice(0, 32) : "";
+
+            const adminClient = createClient(
+                Deno.env.get("SUPABASE_URL"),
+                Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")
+            );
+
+            const selectCols    = "user_id, displayName:save_data->>displayName, anilistUsername:save_data->>anilistUsername, profilePhoto:save_data->profilePhoto";
+            let rows            = [];
+
+            if (!rawQuery) {
+                const {data, error} = await adminClient.from("player_saves").select(selectCols).not("save_data->>displayName", "is", null).limit(20);
+
+                if (error) return new Response(JSON.stringify({error: "Could not search players"}), {
+                    status  : 500,
+                    headers : {...corsHeaders, "Content-Type": "application/json"}
+                });
+
+                rows = Array.isArray(data) ? data : [];
+            } else {
+                const escaped = rawQuery.replace(/[\\%_]/g, "\\$&");
+                const pattern = `%${escaped}%`;
+
+                const [byName, byAnilist] = await Promise.all([
+                    adminClient.from("player_saves").select(selectCols).ilike("save_data->>displayName",        pattern).limit(20),
+                    adminClient.from("player_saves").select(selectCols).ilike("save_data->>anilistUsername",    pattern).limit(20)
+                ]);
+
+                if (byName.error && byAnilist.error) return new Response(JSON.stringify({error: "Could not search players"}), {
+                    status  : 500,
+                    headers : {...corsHeaders, "Content-Type": "application/json"}
+                });
+
+                const seen = new Set();
+
+                for (const r of [...(byName.data || []), ...(byAnilist.data || [])]) {
+                    if (!r?.user_id || seen.has(r.user_id)) continue;
+
+                    seen.add    (r.user_id);
+                    rows.push   (r);
+                }
+            }
+
+            const qLower = rawQuery.toLowerCase();
+
+            const rankRow = (r) => {
+                if (!qLower) return 3;
+
+                const name  = String(r.displayName      || "").toLowerCase();
+                const al    = String(r.anilistUsername  || "").toLowerCase();
+
+                if (name === qLower)            return 0;
+                if (name.startsWith(qLower))    return 1;
+                if (al === qLower)              return 2;
+                if (al.startsWith(qLower))      return 3;
+
+                return 4;
+            };
+
+            const players = rows
+                .filter (r => r?.user_id && r.displayName)
+                .sort   ((a, b) => (rankRow(a) - rankRow(b)) || String(a.displayName).localeCompare(String(b.displayName), undefined, {sensitivity: "base"}))
+                .slice  (0, 20)
+                .map    (r => ({
+                    userId          : r.user_id,
+                    displayName     : r.displayName,
+                    anilistUsername : r.anilistUsername || null,
+                    profilePhoto    : r.profilePhoto && typeof r.profilePhoto === "object" ? r.profilePhoto : null
+                }));
+
+            return new Response(JSON.stringify({players}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         }
 
         const authHeader = req.headers.get("Authorization");
