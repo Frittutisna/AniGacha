@@ -531,8 +531,8 @@
                             <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z" />
                         </svg>
                         <input type="text" id="search-input" data-tooltip-title="Search Syntax"
-                            title='Filter results using field operators:&#10;char:"mio" or anime:"k-on"&#10;anime>2020 or era<=2010&#10;tier:SSR, level>=2, or owned>1&#10;genre:Action, tag:Music, studio:MAPPA, source:Manga'
-                            placeholder='Search (e.g. char:"mio" anime>2020)'
+                            title='Filter results using field operators:&#10;char, anime, era, tier, level,&#10;owned, genre, tag, studio, source'
+                            placeholder='Search character'
                             class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg pl-8 pr-2.5 py-1.5 sm:py-1 text-base sm:text-sm focus:outline-none focus:border-indigo-500"/>
                     </div>
                     <button id="player-search-btn" type="button" data-tooltip-title="Player Search"
@@ -1170,7 +1170,7 @@
                 <svg class="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z" />
                 </svg>
-                <input id="player-search-input" type="text" placeholder="Search username or AniList..." autocomplete="off"
+                <input id="player-search-input" type="text" placeholder="Search username/AniList" autocomplete="off"
                     class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-base sm:text-sm focus:outline-none focus:border-indigo-500"/>
             </div>
             <div id="player-search-results" class="max-h-72 overflow-y-auto overscroll-contain no-scrollbar space-y-1" style="contain: content;"></div>
