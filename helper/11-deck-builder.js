@@ -197,6 +197,168 @@ function evaluateGroupSynergy(chars, maxSlots, {
     };
 }
 
+const DECK_SUIT_SYN_OPTS = {
+    slotBase        : 8,
+    fullBonus       : 64,
+    franchiseWeight : 64,
+    studioWeight    : 32,
+    sourceWeight    : 1,
+    eraWeight       : 16,
+    genreWeight     : 8,
+    tagWeight       : 1
+};
+
+const DECK_RANK_SYN_OPTS = {
+    slotBase        : 16,
+    fullBonus       : 128,
+    franchiseWeight : 128,
+    studioWeight    : 64,
+    sourceWeight    : 2,
+    eraWeight       : 32,
+    genreWeight     : 16,
+    tagWeight       : 2
+};
+
+const DECK_TOTAL_SYN_OPTS = {
+    slotBase        : 2,
+    fullBonus       : 16,
+    franchiseWeight : 16,
+    studioWeight    : 8,
+    sourceWeight    : 1,
+    eraWeight       : 4,
+    genreWeight     : 2,
+    tagWeight       : 1
+};
+
+function computeTop3PairSum(countMap, weight) {
+    let m1 = 0;
+    let m2 = 0;
+    let m3 = 0;
+    let k1 = null;
+    let k2 = null;
+    let k3 = null;
+
+    for (const [k, v] of countMap) {
+        if (v < 2) continue;
+
+        if (v >= m1) {
+            m3 = m2;
+            k3 = k2;
+            m2 = m1;
+            k2 = k1;
+            m1 = v;
+            k1 = k;
+        } else if (v >= m2) {
+            m3 = m2;
+            k3 = k2;
+            m2 = v;
+            k2 = k;
+        } else if (v > m3) {
+            m3 = v;
+            k3 = k;
+        }
+    }
+
+    const pts = (((m1 * (m1 - 1)) + (m2 * (m2 - 1)) + (m3 * (m3 - 1))) / 2) * weight;
+    return {pts, m1, m2, m3, k1, k2, k3};
+}
+
+function calcTop3AddDelta(top3, countMap, items, weight) {
+    if (!items || items.size === 0) return 0;
+
+    let m1 = 0;
+    let m2 = 0;
+    let m3 = 0;
+
+    const pushVal = (v) => {
+        if (v < 2) return;
+
+        if      (v >= m1) {m3 = m2; m2 = m1; m1 = v}
+        else if (v >= m2) {m3 = m2; m2 = v}
+        else if (v >  m3) m3 = v;
+    };
+
+    if (top3.k1 !== null && !items.has(top3.k1)) pushVal(top3.m1);
+    if (top3.k2 !== null && !items.has(top3.k2)) pushVal(top3.m2);
+    if (top3.k3 !== null && !items.has(top3.k3)) pushVal(top3.m3);
+
+    for (const item of items) {
+        const nextCount = (countMap.get(item) || 0) + 1;
+        if (nextCount >= 2) pushVal(nextCount);
+    }
+
+    const nextPts = (((m1 * (m1 - 1)) + (m2 * (m2 - 1)) + (m3 * (m3 - 1))) / 2) * weight;
+    return nextPts - top3.pts;
+}
+
+function createGroupSynergyState(chars, maxSlots, opts) {
+    const state = {
+        filled          : 0,
+        maxSlots, opts,
+        franchiseCounts : new Map(),
+        studioCounts    : new Map(),
+        sourceCounts    : new Map(),
+        eraCounts       : new Map(),
+        genreCounts     : new Map(),
+        tagCounts       : new Map(),
+        genreTop3       : {pts: 0, m1: 0, m2: 0, m3: 0, k1: null, k2: null, k3: null},
+        tagTop3         : {pts: 0, m1: 0, m2: 0, m3: 0, k1: null, k2: null, k3: null}
+    };
+
+    for (let i = 0; i < chars.length; i++) mutateGroupSynergyState(state, chars[i], 1, false);
+
+    state.genreTop3 = computeTop3PairSum(state.genreCounts, opts.genreWeight);
+    state.tagTop3   = computeTop3PairSum(state.tagCounts,   opts.tagWeight);
+
+    return state;
+}
+
+function mutateGroupSynergyState(state, c, sign, refreshTop3 = true) {
+    state.filled += sign;
+
+    const bump = (map, key) => {
+        const next = (map.get(key) || 0) + sign;
+
+        if (next > 0)   map.set     (key, next);
+        else            map.delete  (key);
+    };
+
+    if (c.rootAnimeId)  bump(state.franchiseCounts, c.rootAnimeId);
+    if (c.source)       bump(state.sourceCounts,    c.source);
+
+    const eraKey = getCharacterEraKey(c);
+
+    if (eraKey)                                 bump(state.eraCounts,       eraKey);
+    if (c.studios)  for (const s of c.studios)  bump(state.studioCounts,    s);
+    if (c.genres)   for (const g of c.genres)   bump(state.genreCounts,     g);
+    if (c.tags)     for (const t of c.tags)     bump(state.tagCounts,       t);
+
+    if (refreshTop3) {
+        state.genreTop3 = computeTop3PairSum(state.genreCounts, state.opts.genreWeight);
+        state.tagTop3   = computeTop3PairSum(state.tagCounts,   state.opts.tagWeight);
+    }
+}
+
+function calcGroupAddDelta(state, c) {
+    const o         = state.opts;
+    const tierPts   = SYNERGY_RARITY_POINTS         [c.rarity?.tier]    || 1;
+    const level     = getCharacterLevel(inventory   [c.uniqueKey]       || 1);
+    let delta       = o.slotBase + (state.filled + 1 === state.maxSlots ? o.fullBonus : 0) + tierPts + level * 4;
+
+    if (c.rootAnimeId)  delta += (state.franchiseCounts.get(c.rootAnimeId)  || 0) * o.franchiseWeight;
+    if (c.source)       delta += (state.sourceCounts.get(c.source)          || 0) * o.sourceWeight;
+
+    const eraKey = getCharacterEraKey(c);
+
+    if (eraKey)                                 delta += (state.eraCounts       .get(eraKey)    || 0) * o.eraWeight;
+    if (c.studios) for (const s of c.studios)   delta += (state.studioCounts    .get(s)         || 0) * o.studioWeight;
+
+    delta += calcTop3AddDelta(state.genreTop3,  state.genreCounts,  c.genres,   o.genreWeight);
+    delta += calcTop3AddDelta(state.tagTop3,    state.tagCounts,    c.tags,     o.tagWeight);
+
+    return delta;
+}
+
 function computeDeckSynergies(deckObj = draftDeck, suit = activeDeckSuit, rank = null) {
     const activeRank    = rank || (selectedDeckSlot ? selectedDeckSlot.split(":")[1] : "R");
     const suitChars     = [];
@@ -226,38 +388,9 @@ function computeDeckSynergies(deckObj = draftDeck, suit = activeDeckSuit, rank =
         }
     }
 
-    const suitSyn = evaluateGroupSynergy(suitChars, 14, {
-        slotBase        : 8,
-        fullBonus       : 64,
-        franchiseWeight : 64,
-        studioWeight    : 32,
-        sourceWeight    : 1,
-        eraWeight       : 16,
-        genreWeight     : 8,
-        tagWeight       : 1
-    });
-
-    const rankSyn = evaluateGroupSynergy(rankChars, 4, {
-        slotBase        : 16,
-        fullBonus       : 128,
-        franchiseWeight : 128,
-        studioWeight    : 64,
-        sourceWeight    : 2,
-        eraWeight       : 32,
-        genreWeight     : 16,
-        tagWeight       : 2
-    });
-
-    const totalBase = evaluateGroupSynergy(allChars, 56, {
-        slotBase        : 2,
-        fullBonus       : 16,
-        franchiseWeight : 16,
-        studioWeight    : 8,
-        sourceWeight    : 1,
-        eraWeight       : 4,
-        genreWeight     : 2,
-        tagWeight       : 1
-    });
+    const suitSyn   = evaluateGroupSynergy(suitChars,   14, DECK_SUIT_SYN_OPTS);
+    const rankSyn   = evaluateGroupSynergy(rankChars,   4,  DECK_RANK_SYN_OPTS);
+    const totalBase = evaluateGroupSynergy(allChars,    56, DECK_TOTAL_SYN_OPTS);
 
     let completedSuits = 0;
     let completedRanks = 0;
@@ -390,7 +523,7 @@ function renderDeckSlotsGrid() {
             const isLocked          = lockedCards.has(char.uniqueKey);
 
             const imgHtml = char.imageUrl
-                ? `<img src="${char.imageUrl}" alt="${safeName}" loading="lazy"
+                ? `<img src="${char.imageUrl}" alt="${safeName}" loading="lazy" decoding="async"
                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
                     class="w-full h-full object-cover object-top" />
                 <div style="display:none" class="w-full h-full bg-slate-200 dark:bg-slate-800 items-center justify-center text-slate-500 dark:text-slate-400 p-2 text-center">
@@ -481,43 +614,61 @@ function renderDeckPicker() {
     panel.classList.remove("hidden");
     unassignBtn.classList.toggle("hidden", !currentKey);
 
-    const eligible = characterPool.filter(c => {
-        if (!(inventory[c.uniqueKey] > 0))                  return false;
-        if (c.deckSuit !== suit || c.deckRank !== rank)     return false;
-        if (!query)                                         return true;
+    const eligible  = [];
+    const invKeys   = Object.keys(inventory);
 
-        return c.name.toLowerCase().includes(query) ||
-               (c.animeRomaji   && c.animeRomaji    .toLowerCase().includes(query)) ||
-               (c.animeEnglish  && c.animeEnglish   .toLowerCase().includes(query));
-    });
+    for (let i = 0; i < invKeys.length; i++) {
+        const key = invKeys[i];
+        if (!(inventory[key] > 0)) continue;
+
+        const c = characterMap.get(key);
+        if (!c || c.deckSuit !== suit || c.deckRank !== rank) continue;
+
+        if (!query || c.nameLower.includes(query) || c.animeRomajiLower.includes(query) || c.animeEnglishLower.includes(query)) eligible.push(c);
+    }
 
     if (eligible.length === 0) {
         grid.innerHTML = `<div class="col-span-full h-full flex items-center justify-center text-xs text-slate-500">No ${escapeHTML(getDeckRankFullName(rank))} of ${escapeHTML(suit)}</div>`;
         return;
     }
 
-    const baseDraft = {...draftDeck};
-    delete baseDraft[selectedDeckSlot];
+    const suitChars = [];
+    const rankChars = [];
+    const allChars  = [];
 
-    const baseSyn = computeDeckSynergies(baseDraft, suit, rank);
+    for (const s of DECK_SUITS) {
+        for (const r of DECK_RANKS) {
+            const slotId = `${s}:${r}`;
+            if (slotId === selectedDeckSlot) continue;
 
-    const scoredEligible = eligible.map(c => {
-        const testDeck  = {...baseDraft, [selectedDeckSlot]: c.uniqueKey};
-        const nextSyn   = computeDeckSynergies(testDeck, suit, rank);
+            const key = draftDeck[slotId];
 
-        return {
-            char        : c,
-            suitDelta   : nextSyn.suit  .score - baseSyn.suit   .score,
-            rankDelta   : nextSyn.rank  .score - baseSyn.rank   .score,
-            totalDelta  : nextSyn.total .score - baseSyn.total  .score
-        };
-    }).sort((a, b) => (b.totalDelta + b.suitDelta + b.rankDelta) - (a.totalDelta + a.suitDelta + a.rankDelta) || popularityTiebreaker(a.char, b.char));
+            const c = key ? characterMap.get(key) : null;
+            if (!c) continue;
+            allChars.push(c);
+
+            if (s === suit) suitChars.push(c);
+            if (r === rank) rankChars.push(c);
+        }
+    }
+
+    const suitState     = createGroupSynergyState(suitChars,    14, DECK_SUIT_SYN_OPTS);
+    const rankState     = createGroupSynergyState(rankChars,    4,  DECK_RANK_SYN_OPTS);
+    const totalState    = createGroupSynergyState(allChars,     56, DECK_TOTAL_SYN_OPTS);
+    const setBonusDelta = (suitChars.length === 13 ? 50 : 0) + (rankChars.length === 3 ? 20 : 0);
+
+    const scoredEligible = eligible.map(c => ({
+        char        : c,
+        suitDelta   : calcGroupAddDelta(suitState,  c),
+        rankDelta   : calcGroupAddDelta(rankState,  c),
+        totalDelta  : calcGroupAddDelta(totalState, c) + setBonusDelta
+    })).sort((a, b) => (b.totalDelta + b.suitDelta + b.rankDelta) - (a.totalDelta + a.suitDelta + a.rankDelta) || popularityTiebreaker(a.char, b.char));
 
     grid.innerHTML = scoredEligible.map(({char: c, suitDelta, rankDelta, totalDelta}) => {
         const selected = currentKey === c.uniqueKey ? "ring-2 ring-indigo-500" : "";
 
         const imgHtml = c.imageUrl
-            ? `<img src="${c.imageUrl}" alt="${escapeHTML(c.name)}" loading="lazy" class="w-full h-full object-cover object-top"/>`
+            ? `<img src="${c.imageUrl}" alt="${escapeHTML(c.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover object-top"/>`
             : `<div class="w-full h-full flex items-center justify-center text-[10px] font-bold text-slate-500 p-1 text-center">No Image</div>`;
 
         const tooltipText = `${c.name}\n${getAnimeTitle(c)}\nSuit +${suitDelta} • Rank +${rankDelta} • Total +${totalDelta}`;
@@ -559,40 +710,62 @@ function openDeckModal() {
 }
 
 function autoFillDeck() {
-    const next          = {...draftDeck};
-    const usedKeys      = new Set(Object.values(next));
-    const emptySlots    = [];
+    const next              = {...draftDeck};
+    const usedKeys          = new Set(Object.values(next));
+    const candidatesBySlot  = new Map();
+    const invKeys           = Object.keys(inventory);
+
+    for (let i = 0; i < invKeys.length; i++) {
+        const key = invKeys[i];
+        if (!(inventory[key] > 0) || usedKeys.has(key)) continue;
+
+        const c = characterMap.get(key);
+        if (!c) continue;
+
+        const slotId = `${c.deckSuit}:${c.deckRank}`;
+        if (next[slotId]) continue;
+
+        let arr = candidatesBySlot.get(slotId);
+
+        if (!arr) {
+            arr = [];
+            candidatesBySlot.set(slotId, arr);
+        }
+
+        arr.push(c);
+    }
+
+    const emptySlots = [];
 
     for (const suit of DECK_SUITS) {
         for (const rank of DECK_RANKS) {
-            const slotId = `${suit}:${rank}`;
-            if (next[slotId]) continue;
+            const slotId        = `${suit}:${rank}`;
+            const candidates    = candidatesBySlot.get(slotId);
 
-            const candidates = characterPool.filter(c =>
-                (inventory[c.uniqueKey] > 0)    &&
-                c.deckSuit === suit             &&
-                c.deckRank === rank             &&
-                !usedKeys.has(c.uniqueKey)
-            );
-
-            if (candidates.length > 0) emptySlots.push({slotId, suit, rank, candidates});
+            if (candidates && candidates.length > 0) emptySlots.push({slotId, suit, rank, candidates});
         }
     }
 
     emptySlots.sort((a, b) => a.candidates.length - b.candidates.length);
+    const existingChars = [];
+
+    for (const key of usedKeys) {
+        const c = characterMap.get(key);
+        if (c) existingChars.push(c);
+    }
+
+    const totalState = createGroupSynergyState(existingChars, 56, DECK_TOTAL_SYN_OPTS);
 
     for (const slot of emptySlots) {
         let bestChar    = null;
-        let bestScore   = -Infinity;
+        let bestDelta   = -Infinity;
 
         for (const cand of slot.candidates) {
             if (usedKeys.has(cand.uniqueKey)) continue;
+            const delta = calcGroupAddDelta(totalState, cand);
 
-            next[slot.slotId]   = cand.uniqueKey;
-            const totalScore    = computeDeckSynergies(next, slot.suit, slot.rank).total.score;
-
-            if (totalScore > bestScore || (totalScore === bestScore && bestChar && popularityTiebreaker(cand, bestChar) < 0)) {
-                bestScore   = totalScore;
+            if (delta > bestDelta || (delta === bestDelta && bestChar && popularityTiebreaker(cand, bestChar) < 0)) {
+                bestDelta   = delta;
                 bestChar    = cand;
             }
         }
@@ -600,6 +773,7 @@ function autoFillDeck() {
         if (bestChar) {
             usedKeys.add(bestChar.uniqueKey);
             next[slot.slotId] = bestChar.uniqueKey;
+            mutateGroupSynergyState(totalState, bestChar, 1, true);
         } else delete next[slot.slotId];
     }
 
@@ -614,28 +788,33 @@ function autoFillDeck() {
             const currentKey = next[slot.slotId];
             if (!currentKey) continue;
 
-            let bestKey     = currentKey;
-            let bestScore   = computeDeckSynergies(next, slot.suit, slot.rank).total.score;
+            const currentChar = characterMap.get(currentKey);
+            if (!currentChar) continue;
+
+            mutateGroupSynergyState(totalState, currentChar, -1, true);
+
+            let bestChar    = currentChar;
+            let bestDelta   = calcGroupAddDelta(totalState, currentChar);
 
             for (const cand of slot.candidates) {
                 if (cand.uniqueKey === currentKey || usedKeys.has(cand.uniqueKey)) continue;
+                const delta = calcGroupAddDelta(totalState, cand);
 
-                next[slot.slotId]   = cand.uniqueKey;
-                const totalScore    = computeDeckSynergies(next, slot.suit, slot.rank).total.score;
-
-                if (totalScore > bestScore) {
-                    bestScore   = totalScore;
-                    bestKey     = cand.uniqueKey;
+                if (delta > bestDelta) {
+                    bestDelta   = delta;
+                    bestChar    = cand;
                 }
             }
 
-            if (bestKey !== currentKey) {
-                usedKeys.delete (currentKey);
-                usedKeys.add    (bestKey);
+            mutateGroupSynergyState(totalState, bestChar, 1, true);
 
-                next[slot.slotId]       = bestKey;
-                improved                = true;
-            } else next[slot.slotId]    = currentKey;
+            if (bestChar.uniqueKey !== currentKey) {
+                usedKeys.delete (currentKey);
+                usedKeys.add    (bestChar.uniqueKey);
+
+                next[slot.slotId]   = bestChar.uniqueKey;
+                improved            = true;
+            }
         }
     }
 
@@ -666,7 +845,12 @@ document.getElementById("deck-slots-grid")?.addEventListener("click", (e) => {
     renderDeckModal();
 });
 
-document.getElementById("deck-picker-search")?.addEventListener("input", renderDeckPicker);
+let deckPickerSearchDebounceId = null;
+
+document.getElementById("deck-picker-search")?.addEventListener("input", () => {
+    clearTimeout(deckPickerSearchDebounceId);
+    deckPickerSearchDebounceId = setTimeout(renderDeckPicker, 120);
+});
 
 document.getElementById("deck-picker-grid")?.addEventListener("click", (e) => {
     const pickBtn = e.target.closest("[data-deck-pick]");

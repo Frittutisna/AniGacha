@@ -13,7 +13,7 @@ langToggleBtn.addEventListener("click", () => {
     localStorage.setItem("anigacha_lang", titleLang);
     langToggleBtn.textContent = titleLang;
     if (lastResults.length > 0 && !document.getElementById("results-section").classList.contains("hidden")) renderResults(lastResults, false, lastBannerType);
-    renderInventory();
+    renderInventory(true);
     if (typeof aniQuizRefreshMcLanguage === "function") aniQuizRefreshMcLanguage();
 });
 
@@ -385,7 +385,8 @@ function initGlobalTooltips() {
     let activeTarget        = null;
     let longPressTimer      = null;
     let suppressNextClick   = false;
-    const isTouchDevice     = () => window.matchMedia("(hover: none), (pointer: coarse)").matches;
+    const touchMediaQuery   = window.matchMedia("(hover: none), (pointer: coarse)");
+    const isTouchDevice     = () => touchMediaQuery.matches;
 
     function isNonInteractiveTooltipTarget(el) {return !el.closest("button, a, input, select, [data-lock-key], [data-sell-key], [data-spark-key]")}
 

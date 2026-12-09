@@ -101,14 +101,25 @@ const HOF_RARITIES = RARITIES.map(r => {
     return {...r, spawn};
 });
 
-const GUARANTEED_B_PLUS         = new Set(["SSR", "SR", "S", "A", "B"]);
-const GUARANTEED_A_PLUS         = new Set(["SSR", "SR", "S", "A"]);
-const AUTO_LOCK_TIERS           = new Set(["SSR", "SR", "S"]);
-const FIFTY_FIFTY_TIERS         = new Set(["SSR", "SR", "S"]);
-const DECK_SUITS                = ["Spades", "Hearts", "Diamonds", "Clubs"];
-const DECK_RANKS                = ["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
+const GUARANTEED_B_PLUS     = new Set(["SSR", "SR", "S", "A", "B"]);
+const GUARANTEED_A_PLUS     = new Set(["SSR", "SR", "S", "A"]);
+const AUTO_LOCK_TIERS       = new Set(["SSR", "SR", "S"]);
+const FIFTY_FIFTY_TIERS     = new Set(["SSR", "SR", "S"]);
+const DECK_SUITS            = ["Spades", "Hearts", "Diamonds", "Clubs"];
+const DECK_RANKS            = ["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"];
+const RARITY_BY_TIER        = new Map(RARITIES.map(r => [r.tier, r]));
+const RARITY_ORDER          = new Map(RARITIES.map((r, idx) => [r.tier, idx]));
+const DECK_RANK_ORDER       = new Map(DECK_RANKS.map((rank, idx) => [rank, idx]));
+const JST_DATE_FORMATTER    = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit"});
+
+RARITIES.forEach(r => {r.tierLower = r.tier.toLowerCase()});
+
 let characterPool               = [];
 let characterMap                = new Map();
+let animeToCharKeys             = new Map();
+let clientGlobalBuckets         = null;
+let clientAnilistEligibleVer    = 0;
+let lastAnilistSignature        = "";
 let inventory                   = {};
 let lockedCards                 = new Set();
 let lastResults                 = [];
@@ -282,15 +293,7 @@ const THEMED_TRIANGLE_COLORS = {
     TAG         : "bg-teal-500 hover:bg-teal-400"
 };
 
-function getCurrentJstDate() {
-    return new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Tokyo",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
-    }).format(new Date());
-}
-
+function getCurrentJstDate                  () {return JST_DATE_FORMATTER.format(new Date())}
 function getCurrentJstYear                  () {return getCurrentJstDate().slice(0, 4)}
 function hasYearlyNameChangeAvailable       () {return lastNameChangeJstYear    !== getCurrentJstYear()}
 function hasYearlyAnilistChangeAvailable    () {return lastAnilistChangeJstYear !== getCurrentJstYear()}
@@ -307,20 +310,39 @@ function isListCharacter(char) {
     return Boolean(char.animeId && anilistAnimeIds.has(String(char.animeId)));
 }
 
-function rebuildAnilistEligibleKeys() {
-    anilistEligibleKeys = new Set();
-    if (!anilistUsername || anilistAnimeIds.size === 0) return;
-    for (const c of characterPool) {if (c.animeId && anilistAnimeIds.has(c.animeId)) anilistEligibleKeys.add(c.uniqueKey)}
+function rebuildAnilistEligibleKeys(force = false) {
+    const sig = anilistUsername && anilistAnimeIds.size > 0 ? `${anilistUsername}|${anilistAnimeIds.size}|${Array.from(anilistAnimeIds).join(",")}` : "";
+    if (!force && sig === lastAnilistSignature) return;
+    lastAnilistSignature = sig;
+    clientAnilistEligibleVer++;
+    const next = new Set();
+
+    if (anilistUsername && anilistAnimeIds.size > 0) {
+        if (animeToCharKeys.size > 0) {
+            for (const animeId of anilistAnimeIds) {
+                const keys = animeToCharKeys.get(animeId);
+                if (keys) {for (let i = 0; i < keys.length; i++) next.add(keys[i])}
+            }
+        } else {
+            for (let i = 0; i < characterPool.length; i++) {
+                const c = characterPool[i];
+                if (c.animeId && anilistAnimeIds.has(c.animeId)) next.add(c.uniqueKey);
+            }
+        }
+    }
+
+    anilistEligibleKeys = next;
 }
 
 function isFreeDiscordNameVariant(candidate) {
     const trimmed = candidate.trim();
     if (!trimmed) return true;
+
     return trimmed.toLowerCase() === discordName.trim().toLowerCase();
 }
 
 function getRarityBorderClass(tier) {
-    const found = RARITIES.find(r => r.tier === tier);
+    const found = RARITY_BY_TIER.get(tier);
     return found ? found.border : "border-2 border-slate-400";
 }
 
@@ -352,7 +374,7 @@ function getDeckRankFullName    (rank) {return DECK_RANK_NAMES  [rank] || rank |
 function getDeckSuitStyle       (suit) {return DECK_SUIT_STYLES [suit] || DECK_SUIT_STYLES.Spades}
 
 function getRarityBgClass(tier) {
-    const found = RARITIES.find(r => r.tier === tier);
+    const found = RARITY_BY_TIER.get(tier);
     return found ? found.badge.split(" ")[0] : "bg-slate-200 dark:bg-slate-800";
 }
 
@@ -466,10 +488,13 @@ function applySaveState(data) {
         if (typeof renderBlackjackUI === "function") renderBlackjackUI();
     }
 
-    applyDailyBanners           (lastDailyBannersPayload || getClientDailyBanners());
-    updateSparkButtonsUI        ();
-    updateFiftyFiftyButtonsUI   ();
-    renderInventory             ();
+    if (databaseReady) applyDailyBanners(lastDailyBannersPayload || getClientDailyBanners());
+    else {
+        updateSparkButtonsUI        ();
+        updateFiftyFiftyButtonsUI   ();
+    }
+
+    renderInventory();
 
     if (lastResults.length > 0 && !document.getElementById("results-section").classList.contains("hidden")) renderResults(lastResults, false, lastBannerType);
 }
@@ -477,13 +502,7 @@ function applySaveState(data) {
 let activeDailyJstDate = null;
 
 function getClientDailyBanners() {
-    const jstDate = new Intl.DateTimeFormat("en-CA", {
-        timeZone    : "Asia/Tokyo",
-        year        : "numeric",
-        month       : "2-digit",
-        day         : "2-digit"
-    }).format(new Date());
-
+    const jstDate   = getCurrentJstDate();
     const seedStr   = `anigacha-daily-${jstDate}`;
     let h           = 1779033703 ^ seedStr.length;
 
@@ -567,31 +586,34 @@ function applyDailyBanners(dailyBanners) {
         const chosen        = options.find(opt => opt.title === targetTitle) || options[0];
 
         if (chosen) {
+            const changed = banner.active !== chosen;
             banner.active = chosen;
-            document.getElementById(banner.titleElId).textContent = chosen.title;
 
-            const otherLabels = options
-                .filter (opt    => opt !== chosen)
-                .slice  ()
-                .sort   ((a, b) => key === "ERA" ? (a.sortOrder ?? 0) - (b.sortOrder ?? 0) : a.title.localeCompare(b.title))
-                .map    (opt    => opt.hoverLabel || opt.title);
+            if (changed) {
+                document.getElementById(banner.titleElId).textContent = chosen.title;
 
-            const catLabel  = key[0] + key.slice(1).toLowerCase();
-            const pillEl    = document.getElementById(banner.pillElId);
+                const otherLabels = options
+                    .filter (opt    => opt !== chosen)
+                    .sort   ((a, b) => key === "ERA" ? (a.sortOrder ?? 0) - (b.sortOrder ?? 0) : a.title.localeCompare(b.title))
+                    .map    (opt    => opt.hoverLabel || opt.title);
 
-            pillEl.setAttribute("data-tooltip-title", `${catLabel}: ${chosen.title}`);
+                const catLabel  = key[0] + key.slice(1).toLowerCase();
+                const pillEl    = document.getElementById(banner.pillElId);
 
-            pillEl.setAttribute("data-tooltip", [
-                "First summon is guaranteed to be a B-tier or better",
-                banner.secondHoverLine.replace(/^The first/, "First"),
-                "Auto-locks sparks and S+ summons",
-                "Rotates 00:00 JST",
-                "Sparks are pooled across all themed banners",
-                "",
-                ...otherLabels
-            ].join("\n"));
+                pillEl.setAttribute("data-tooltip-title", `${catLabel}: ${chosen.title}`);
 
-            pillEl.removeAttribute("title");
+                pillEl.setAttribute("data-tooltip", [
+                    "First summon is guaranteed to be a B-tier or better",
+                    banner.secondHoverLine.replace(/^The first/, "First"),
+                    "Auto-locks sparks and S+ summons",
+                    "Rotates 00:00 JST",
+                    "Sparks are pooled across all themed banners",
+                    "",
+                    ...otherLabels
+                ].join("\n"));
+
+                pillEl.removeAttribute("title");
+            }
         }
     });
 

@@ -1,10 +1,5 @@
 async function performSummon(_, bannerType = "STANDARD") {
-    const nowJstDate = new Intl.DateTimeFormat("en-CA", {
-        timeZone    : "Asia/Tokyo",
-        year        : "numeric",
-        month       : "2-digit",
-        day         : "2-digit"
-    }).format(new Date());
+    const nowJstDate = getCurrentJstDate();
 
     if (activeDailyJstDate && nowJstDate !== activeDailyJstDate) {
         if (currentUser)    await sendGachaAction({action: "INIT"});
@@ -17,13 +12,13 @@ async function performSummon(_, bannerType = "STANDARD") {
     const res = await sendGachaAction({action: "SUMMON", bannerType});
     if (!res) return;
 
-    if (activeSparkBanner)      exitSparkMode       ();
-    if (activeFiftyFiftyBanner) exitFiftyFiftyMode  ();
+    if (activeSparkBanner)      exitSparkMode       (false);
+    if (activeFiftyFiftyBanner) exitFiftyFiftyMode  (false);
 
     if (!isSharedView) {
         document.querySelectorAll('#filter-own-group input[type="checkbox"]').forEach(cb => {cb.checked = cb.value === "OWNED"});
         currentPage = 1;
-        renderInventory();
+        renderInventory(true);
     }
 
     const results = res.rolledResults.map(r => ({
@@ -60,7 +55,7 @@ function createCardHTML(char, {
     const suitStyle     = getDeckSuitStyle(deckSuit);
 
     const imgHtml = char.imageUrl
-        ? `<img src="${char.imageUrl}" alt="${safeName}" loading="lazy"
+        ? `<img src="${char.imageUrl}" alt="${safeName}" loading="lazy" decoding="async"
             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
             class="w-full h-full object-cover object-top" />
         <div style="display:none" class="w-full h-full bg-slate-200 dark:bg-slate-800 items-center justify-center text-slate-500 dark:text-slate-400 p-2 text-center">
@@ -212,53 +207,54 @@ function getCharacterLevel(ownedCount) {
     return 0;
 }
 
-const RARITY_ORDER      = new Map(RARITIES.map((r, idx) => [r.tier, idx]));
-const DECK_RANK_ORDER   = new Map(["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"].map((rank, idx) => [rank, idx]));
+const ALPHA_COLLATOR = new Intl.Collator();
 
-function compareHighestRarity   (a, b) {return (RARITY_ORDER.get(a.rarity.tier) ?? 99) - (RARITY_ORDER.get(b.rarity.tier) ?? 99)}
-function compareHighestRank     (a, b) {return (DECK_RANK_ORDER.get(a.deckRank || "2") ?? 99) - (DECK_RANK_ORDER.get(b.deckRank || "2") ?? 99)}
-function popularityTiebreaker   (a, b) {return (b.count - a.count) || compareHighestRarity(a, b) || (b.animeCount - a.animeCount)}
+function compareHighestRarity   (a, b) {return a.rarityOrder    - b.rarityOrder}
+function compareHighestRank     (a, b) {return a.deckRankOrder  - b.deckRankOrder}
+function popularityTiebreaker   (a, b) {return (b.count - a.count) || (a.rarityOrder - b.rarityOrder) || (b.animeCount - a.animeCount)}
 
-function sortCharacters(list, sortMode) {return list.slice().sort((a, b) => {switch (sortMode) {
-    case "RARITY_ASC"       : return -compareHighestRarity(a, b)    ||  popularityTiebreaker(a, b);
-    case "RANK_DESC"        : return compareHighestRank(a, b)       ||  popularityTiebreaker(a, b);
-    case "RANK_ASC"         : return -compareHighestRank(a, b)      ||  popularityTiebreaker(a, b);
-    case "CHAR_COUNT_DESC"  : return                                    popularityTiebreaker(a, b);
-    case "CHAR_COUNT_ASC"   : return (a.count - b.count)            ||  popularityTiebreaker(a, b);
+function getSortComparator(sortMode) {
+    switch (sortMode) {
+        case "RARITY_ASC"       : return (a, b) => (b.rarityOrder   - a.rarityOrder)                            || popularityTiebreaker(a, b);
+        case "RANK_DESC"        : return (a, b) => (a.deckRankOrder - b.deckRankOrder)                          || popularityTiebreaker(a, b);
+        case "RANK_ASC"         : return (a, b) => (b.deckRankOrder - a.deckRankOrder)                          || popularityTiebreaker(a, b);
+        case "CHAR_COUNT_DESC"  : return popularityTiebreaker;
+        case "CHAR_COUNT_ASC"   : return (a, b) => (a.count - b.count)                                          || popularityTiebreaker(a, b);
+        case "LEVEL_DESC"       : return (a, b) => (getCharacterLevel(inventory[b.uniqueKey] || 0) - getCharacterLevel(inventory[a.uniqueKey] || 0)) || popularityTiebreaker(a, b);
+        case "LEVEL_ASC"        : return (a, b) => (getCharacterLevel(inventory[a.uniqueKey] || 0) - getCharacterLevel(inventory[b.uniqueKey] || 0)) || popularityTiebreaker(a, b);
+        case "ANIME_COUNT_DESC" : return (a, b) => (b.animeCount - a.animeCount)                                || popularityTiebreaker(a, b);
+        case "ANIME_COUNT_ASC"  : return (a, b) => (a.animeCount - b.animeCount)                                || popularityTiebreaker(a, b);
+        case "CHAR_AZ"          : return (a, b) => ALPHA_COLLATOR.compare(a.name, b.name)                       || popularityTiebreaker(a, b);
+        case "CHAR_ZA"          : return (a, b) => ALPHA_COLLATOR.compare(b.name, a.name)                       || popularityTiebreaker(a, b);
+        case "ANIME_AZ"         : return (a, b) => ALPHA_COLLATOR.compare(getAnimeTitle(a), getAnimeTitle(b))   || popularityTiebreaker(a, b);
+        case "ANIME_ZA"         : return (a, b) => ALPHA_COLLATOR.compare(getAnimeTitle(b), getAnimeTitle(a))   || popularityTiebreaker(a, b);
 
-    case "LEVEL_DESC": {
-        const diff = getCharacterLevel(inventory[b.uniqueKey] || 0) - getCharacterLevel(inventory[a.uniqueKey] || 0);
-        return diff || popularityTiebreaker(a, b);
+        case "DATE_NEW": return (a, b) => {
+            if (a.animeDate === null && b.animeDate === null)   return popularityTiebreaker(a, b);
+            if (a.animeDate === null)                           return 1;
+            if (b.animeDate === null)                           return -1;
+
+            return (b.animeDate - a.animeDate) || popularityTiebreaker(a, b);
+        };
+
+        case "DATE_OLD": return (a, b) => {
+            if (a.animeDate === null && b.animeDate === null)   return popularityTiebreaker(a, b);
+            if (a.animeDate === null)                           return 1;
+            if (b.animeDate === null)                           return -1;
+
+            return (a.animeDate - b.animeDate) || popularityTiebreaker(a, b);
+        };
+
+        case "RARITY_DESC"  :
+        default             : return (a, b) => (a.rarityOrder - b.rarityOrder) || popularityTiebreaker(a, b);
     }
+}
 
-    case "LEVEL_ASC": {
-        const diff = getCharacterLevel(inventory[a.uniqueKey] || 0) - getCharacterLevel(inventory[b.uniqueKey] || 0);
-        return diff || popularityTiebreaker(a, b);
-    }
-
-    case "ANIME_COUNT_DESC" : return (b.animeCount - a.animeCount)                      || popularityTiebreaker(a, b);
-    case "ANIME_COUNT_ASC"  : return (a.animeCount - b.animeCount)                      || popularityTiebreaker(a, b);
-    case "CHAR_AZ"          : return a.name.localeCompare(b.name)                       || popularityTiebreaker(a, b);
-    case "CHAR_ZA"          : return b.name.localeCompare(a.name)                       || popularityTiebreaker(a, b);
-    case "ANIME_AZ"         : return getAnimeTitle(a).localeCompare(getAnimeTitle(b))   || popularityTiebreaker(a, b);
-    case "ANIME_ZA"         : return getAnimeTitle(b).localeCompare(getAnimeTitle(a))   || popularityTiebreaker(a, b);
-
-    case "DATE_NEW":
-        if (a.animeDate === null && b.animeDate === null)   return popularityTiebreaker(a, b);
-        if (a.animeDate === null)                           return 1;
-        if (b.animeDate === null)                           return -1;
-
-        return (b.animeDate - a.animeDate) || popularityTiebreaker(a, b);
-
-    case "DATE_OLD":
-        if (a.animeDate === null && b.animeDate === null)   return popularityTiebreaker(a, b);
-        if (a.animeDate === null)                           return 1;
-        if (b.animeDate === null)                           return -1;
-
-        return (a.animeDate - b.animeDate) || popularityTiebreaker(a, b);
-    case "RARITY_DESC"  : return compareHighestRarity(a, b) || popularityTiebreaker(a, b);
-    default             : return compareHighestRarity(a, b) || popularityTiebreaker(a, b);
-}})}
+function sortCharacters(list, sortMode, inPlace = false) {
+    const arr = inPlace ? list : list.slice();
+    arr.sort(getSortComparator(sortMode));
+    return arr;
+}
 
 function parseSearchQuery(rawQuery) {
     const tokens    = [];
@@ -272,10 +268,17 @@ function parseSearchQuery(rawQuery) {
             const op    = match[2];
             const val   = (match[3] ?? match[4] ?? match[5] ?? "").toLowerCase().trim();
 
-            if (val !== "") tokens.push({field, op, val});
+            if (val !== "") {
+                const numVal                = Number(val);
+                const isValidNum            = !Number.isNaN(numVal);
+                const isNumericComparison   = (op === ">" || op === ">=" || op === "<" || op === "<=" || op === "=") && isValidNum;
+                const isAnimeYearNumeric    = isNumericComparison || (/^\d{4}$/.test(val) && op !== ":");
+
+                tokens.push({field, op, val, numVal, isValidNum, isAnimeYearNumeric, fallback: `${field}${op}${val}`});
+            }
         } else {
             const term = (match[6] ?? match[7] ?? match[8] ?? "").toLowerCase().trim();
-            if (term !== "") tokens.push({ field: null, op: ":", val: term });
+            if (term !== "") tokens.push({field: null, op: ":", val: term, numVal: NaN, isValidNum: false, isAnimeYearNumeric: false, fallback: term});
         }
     }
 
@@ -297,77 +300,71 @@ function compareNumeric(actual, op, target) {
 }
 
 function matchesSearchTokens(char, tokens) {
-    if (tokens.length === 0) return true;
+    const len = tokens.length;
+    if (len === 0) return true;
 
-    for (const tok of tokens) {
-        const {field, op, val} = tok;
+    for (let i = 0; i < len; i++) {
+        const tok               = tokens[i];
+        const {field, op, val}  = tok;
 
         if (!field) {
-            const nameMatch     = char.name                                 .toLowerCase().includes(val);
-            const romajiMatch   = char.animeRomaji  && char.animeRomaji     .toLowerCase().includes(val);
-            const englishMatch  = char.animeEnglish && char.animeEnglish    .toLowerCase().includes(val);
-
-            if (!nameMatch && !romajiMatch && !englishMatch) return false;
+            if (!char.nameLower.includes(val) && !char.animeRomajiLower.includes(val) && !char.animeEnglishLower.includes(val)) return false;
             continue;
         }
 
-        if      (field === "character"  || field === "char"     || field === "name") if (!char.name.toLowerCase().includes(val)) return false;
-        else if (field === "anime"      || field === "series"   || field === "title") {
-            const numVal                = Number(val);
-            const isNumericComparison   = (op === ">" || op === ">=" || op === "<" || op === "<=" || op === "=") && !Number.isNaN(numVal);
-
-            if (isNumericComparison || (/^\d{4}$/.test(val) && op !== ":")) if (!compareNumeric(char.animeYear, op, numVal)) return false;
-            else {
-                const romajiMatch  = char.animeRomaji   && char.animeRomaji     .toLowerCase().includes(val);
-                const englishMatch = char.animeEnglish  && char.animeEnglish    .toLowerCase().includes(val);
-
-                if (!romajiMatch && !englishMatch) return false;
+        if (field === "character" || field === "char" || field === "name") {
+            if (!char.nameLower.includes(val)) return false;
+        } else if (field === "anime" || field === "series" || field === "title") {
+            if (tok.isAnimeYearNumeric) {
+                if (!compareNumeric(char.animeYear, op, tok.numVal)) return false;
+            } else {
+                if (!char.animeRomajiLower.includes(val) && !char.animeEnglishLower.includes(val)) return false;
             }
         } else if (field === "year" || field === "era") {
-            const numVal = Number(val);
-
-            if (Number.isNaN(numVal))                           return false;
-            if (!compareNumeric(char.animeYear, op, numVal))    return false;
+            if (!tok.isValidNum || !compareNumeric(char.animeYear, op, tok.numVal)) return false;
         } else if (field === "genre" || field === "genres") {
+            const arr = char.genresLower;
             let found = false;
-            for (const g of char.genres) {if (g.toLowerCase().includes(val)) {found = true; break}}
+
+            for (let j = 0; j < arr.length; j++) if (arr[j].includes(val)) {
+                found = true;
+                break;
+            }
+
             if (!found) return false;
         } else if (field === "tag" || field === "tags") {
+            const arr = char.tagsLower;
             let found = false;
-            for (const t of char.tags) {if (t.toLowerCase().includes(val)) {found = true; break}}
+
+            for (let j = 0; j < arr.length; j++) if (arr[j].includes(val)) {
+                found = true;
+                break;
+            }
+
             if (!found) return false;
         } else if (field === "studio" || field === "studios") {
+            const arr = char.studiosLower;
             let found = false;
-            for (const s of char.studios) {if (s.toLowerCase().includes(val)) {found = true; break}}
+
+            for (let j = 0; j < arr.length; j++) if (arr[j].includes(val)) {
+                found = true;
+                break;
+            }
+
             if (!found) return false;
         } else if (field === "source") {
-            if (!char.source || !char.source.toLowerCase().includes(val)) return false;
+            if (!char.sourceLower || !char.sourceLower.includes(val)) return false;
         } else if (field === "tier" || field === "rarity") {
-            if (char.rarity.tier.toLowerCase() !== val) return false;
+            if (char.rarity.tierLower !== val) return false;
         } else if (field === "spark" || field === "cost") {
-            const numVal = Number(val);
-
-            if (Number.isNaN(numVal))                               return false;
-            if (!compareNumeric(char.rarity.sparkCost, op, numVal)) return false;
+            if (!tok.isValidNum || !compareNumeric(char.rarity.sparkCost, op, tok.numVal)) return false;
         } else if (field === "owned" || field === "count") {
-            const ownedCount    = inventory[char.uniqueKey] || 0;
-            const numVal        = Number(val);
-
-            if (Number.isNaN(numVal))                       return false;
-            if (!compareNumeric(ownedCount, op, numVal))    return false;
+            if (!tok.isValidNum || !compareNumeric(inventory[char.uniqueKey] || 0, op, tok.numVal)) return false;
         } else if (field === "level" || field === "lvl") {
-            const charLevel = getCharacterLevel(inventory[char.uniqueKey] || 0);
-            const numVal    = Number(val);
-
-            if (Number.isNaN(numVal))                   return false;
-            if (!compareNumeric(charLevel, op, numVal)) return false;
+            if (!tok.isValidNum || !compareNumeric(getCharacterLevel(inventory[char.uniqueKey] || 0), op, tok.numVal)) return false;
         } else {
-            const fallback      = `${field}${op}${val}`;
-            const nameMatch     = char.name                                 .toLowerCase().includes(fallback);
-            const romajiMatch   = char.animeRomaji  && char.animeRomaji     .toLowerCase().includes(fallback);
-            const englishMatch  = char.animeEnglish && char.animeEnglish    .toLowerCase().includes(fallback);
-
-            if (!nameMatch && !romajiMatch && !englishMatch) return false;
+            const fb = tok.fallback;
+            if (!char.nameLower.includes(fb) && !char.animeRomajiLower.includes(fb) && !char.animeEnglishLower.includes(fb)) return false;
         }
     }
 
@@ -378,6 +375,21 @@ let invCacheSignature   = "";
 let invCachedFiltered   = [];
 let invStateVersion     = 0;
 
+const invDom = {
+    grid            : document.getElementById               ("inventory-grid"),
+    searchInput     : document.getElementById               ("search-input"),
+    filterOwnSec    : document.getElementById               ("filter-own-section"),
+    filterListSec   : document.getElementById               ("filter-list-section"),
+    filterStatusRow : document.getElementById               ("filter-status-row"),
+    paginationEls   : Array.from(document.querySelectorAll  (".pagination-controls")),
+    pageInputs      : Array.from(document.querySelectorAll  (".page-input")),
+    totalPagesEls   : Array.from(document.querySelectorAll  (".total-pages")),
+    firstPageBtns   : Array.from(document.querySelectorAll  (".first-page")),
+    prevPageBtns    : Array.from(document.querySelectorAll  (".prev-page")),
+    nextPageBtns    : Array.from(document.querySelectorAll  (".next-page")),
+    lastPageBtns    : Array.from(document.querySelectorAll  (".last-page"))
+};
+
 function invalidateInventoryCache() {
     invStateVersion++;
     invCacheSignature = "";
@@ -387,8 +399,8 @@ function renderInventory(useCache = false) {
     if (!useCache) invalidateInventoryCache();
     updateSellAllUI();
 
-    const grid          = document.getElementById   ("inventory-grid");
-    const paginationEls = document.querySelectorAll (".pagination-controls");
+    const grid          = invDom.grid;
+    const paginationEls = invDom.paginationEls;
 
     if (characterPool.length === 0) return;
 
@@ -399,7 +411,7 @@ function renderInventory(useCache = false) {
     const selectedLock      = getCheckedValues("#filter-lock-group");
     const selectedList      = getCheckedValues("#filter-list-group");
     const sortMode          = getResolvedSortMode();
-    const rawQuery          = document.getElementById("search-input").value.trim();
+    const rawQuery          = invDom.searchInput.value.trim();
     const itemsPerPage      = getItemsPerPage();
     const isSparkMode       = activeSparkBanner !== null;
     const isFiftyMode       = activeFiftyFiftyBanner !== null;
@@ -407,22 +419,20 @@ function renderInventory(useCache = false) {
     const availableSpark    = isSparkMode ? sparkPoints[sparkKey] : 0;
     const selectedFiftyKey  = isFiftyMode ? getBannerFiftyFiftyKey(activeFiftyFiftyBanner) : null;
     const isAnilistLinked   = Boolean(anilistUsername);
-    const lang              = typeof titleLang !== "undefined" ? titleLang : "JP";
+    const sortUsesLang      = sortMode === "ANIME_AZ" || sortMode === "ANIME_ZA";
+    const langKey           = sortUsesLang ? (typeof titleLang !== "undefined" ? titleLang : "JP") : "";
 
-    document.getElementById("filter-own-section")?.     classList.toggle("hidden", isSharedView);
-    document.getElementById("filter-list-section")?.    classList.toggle("hidden", !isAnilistLinked);
-    document.getElementById("filter-status-row")?.      classList.remove("hidden");
+    invDom.filterOwnSec?.       classList.toggle("hidden", isSharedView);
+    invDom.filterListSec?.      classList.toggle("hidden", !isAnilistLinked);
+    invDom.filterStatusRow?.    classList.remove("hidden");
 
     const cacheSig = [
-        invStateVersion,
-        characterPool.length,
+        invStateVersion, characterPool.length,
         isSharedView    ? 1                                                     : 0,
         isSparkMode     ? `${activeSparkBanner}:${availableSpark}`              : "0",
         isFiftyMode     ? `${activeFiftyFiftyBanner}:${selectedFiftyKey || ""}` : "0",
         isAnilistLinked ? anilistUsername                                       : "",
-        lang,
-        sortMode,
-        rawQuery,
+        langKey, sortMode, rawQuery,
         Array.from(selectedRarities)    .sort().join(","),
         Array.from(selectedRanks)       .sort().join(","),
         Array.from(selectedSuits)       .sort().join(","),
@@ -435,50 +445,104 @@ function renderInventory(useCache = false) {
 
     if (cacheSig === invCacheSignature) filtered = invCachedFiltered;
     else {
-        const searchTokens = parseSearchQuery(rawQuery);
+        const searchTokens      = parseSearchQuery(rawQuery);
+        const hasTokens         = searchTokens                                      .length > 0;
+        const hasRarityFilter   = selectedRarities                                  .size   > 0;
+        const hasRankFilter     = selectedRanks                                     .size   > 0;
+        const hasSuitFilter     = selectedSuits                                     .size   > 0;
+        const hasOwnFilter      = !isSharedView     && selectedOwn                  .size   > 0;
+        const wantOwned         = selectedOwn.has("OWNED");
+        const wantUnowned       = selectedOwn.has("UNOWNED");
+        const hasLockFilter     = !isSparkMode      && !isFiftyMode && selectedLock .size   > 0;
+        const wantLocked        = selectedLock.has("LOCKED");
+        const wantUnlocked      = selectedLock.has("UNLOCKED");
+        const hasListFilter     = isAnilistLinked   && selectedList                 .size   > 0;
+        const wantInList        = selectedList.has("IN_LIST");
+        const wantNotInList     = selectedList.has("NOT_IN_LIST");
+        const ownedOnlySource   = isSharedView || (hasOwnFilter && wantOwned && !wantUnowned) || hasLockFilter;
 
-        filtered = characterPool.filter(c => {
-            const isOwned   = Boolean(inventory[c.uniqueKey]);
-            const isLocked  = isOwned && lockedCards.has(c.uniqueKey);
+        filtered = [];
+
+        const testAndPush = (c) => {
+            const ownedCount    = inventory[c.uniqueKey] || 0;
+            const isOwned       = ownedCount > 0;
 
             if (isSharedView) {
-                if (!isOwned) return false;
-            } else if (selectedOwn.size > 0) {
-                const ownMatch = (selectedOwn.has("OWNED") && isOwned) || (selectedOwn.has("UNOWNED") && !isOwned);
-                if (!ownMatch) return false;
+                if (!isOwned) return;
+            } else if (hasOwnFilter) {
+                if (!((wantOwned && isOwned) || (wantUnowned && !isOwned))) return;
             }
 
             if (isSparkMode) {
-                if ((inventory[c.uniqueKey] || 0) >= 6)                                             return false;
-                if (!isCharacterSparkableInBanner(c, activeSparkBanner))                            return false;
-                if (availableSpark < c.rarity.sparkCost)                                            return false;
+                if (ownedCount >= 6)                                                        return;
+                if (availableSpark < c.rarity.sparkCost)                                    return;
+                if (!isCharacterSparkableInBanner(c, activeSparkBanner))                    return;
             } else if (isFiftyMode) {
-                if ((inventory[c.uniqueKey] || 0) >= 6)                                             return false;
-                if (!FIFTY_FIFTY_TIERS.has(c.rarity.tier))                                          return false;
-                if (!isCharacterEligibleForBanner(c, activeFiftyFiftyBanner))                       return false;
-            } else {
-                if (selectedLock.size > 0) {
-                    const lockMatch = (selectedLock.has("LOCKED") && isLocked) || (selectedLock.has("UNLOCKED") && isOwned && !isLocked);
-                    if (!lockMatch) return false;
+                if (ownedCount >= 6)                                                        return;
+                if (!FIFTY_FIFTY_TIERS.has(c.rarity.tier))                                  return;
+                if (!isCharacterEligibleForBanner(c, activeFiftyFiftyBanner))               return;
+            } else if (hasLockFilter) {
+                const isLocked = isOwned && lockedCards.has(c.uniqueKey);
+                if (!((wantLocked && isLocked) || (wantUnlocked && isOwned && !isLocked)))  return;
+            }
+
+            if (hasRarityFilter && !selectedRarities    .has(c.rarity.tier))            return;
+            if (hasRankFilter   && !selectedRanks       .has(c.deckRank || "2"))        return;
+            if (hasSuitFilter   && !selectedSuits       .has(c.deckSuit || "Spades"))   return;
+
+            if (hasListFilter) {
+                const onList = isListCharacter(c);
+                if (!((wantInList && onList) || (wantNotInList && !onList))) return;
+            }
+
+            if (hasTokens && !matchesSearchTokens(c, searchTokens)) return;
+            filtered.push(c);
+        };
+
+        const activeBannerKey = isSparkMode ? activeSparkBanner : (isFiftyMode ? activeFiftyFiftyBanner : null);
+
+        if (ownedOnlySource) {
+            const invKeys = Object.keys(inventory);
+
+            for (let i = 0; i < invKeys.length; i++) {
+                const key = invKeys[i];
+
+                if (inventory[key] > 0) {
+                    const c = characterMap.get(key);
+                    if (c) testAndPush(c);
                 }
             }
-
-            if (selectedRarities    .size > 0 && !selectedRarities  .has(c.rarity.tier))            return false;
-            if (selectedRanks       .size > 0 && !selectedRanks     .has(c.deckRank || "2"))        return false;
-            if (selectedSuits       .size > 0 && !selectedSuits     .has(c.deckSuit || "Spades"))   return false;
-
-            if (isAnilistLinked && selectedList.size > 0) {
-                const onList    = isListCharacter(c);
-                const listMatch = (selectedList.has("IN_LIST") && onList) || (selectedList.has("NOT_IN_LIST") && !onList);
-
-                if (!listMatch) return false;
+        } else if (activeBannerKey === "LIST") {
+            for (const key of anilistEligibleKeys) {
+                const c = characterMap.get(key);
+                if (c) testAndPush(c);
             }
+        } else if (activeBannerKey && ALL_THEMED_KEYS.includes(activeBannerKey) && THEMED_BANNERS[activeBannerKey]?.active?.idxs) {
+            const idxs = THEMED_BANNERS[activeBannerKey].active.idxs;
 
-            if (!matchesSearchTokens(c, searchTokens)) return false;
-            return true;
-        });
+            for (let i = 0; i < idxs.length; i++) {
+                const c = characterPool[idxs[i]];
+                if (c) testAndPush(c);
+            }
+        } else if (isFiftyMode && clientGlobalBuckets) {
+            for (const tier of FIFTY_FIFTY_TIERS) {
+                if (hasRarityFilter && !selectedRarities.has(tier)) continue;
 
-        if (filtered.length > 0) filtered = sortCharacters(filtered, sortMode);
+                const bucket = clientGlobalBuckets[tier];
+
+                if  (!bucket)                           continue;
+                for (let i = 0; i < bucket.length; i++) testAndPush(bucket[i]);
+            }
+        } else if (hasRarityFilter && selectedRarities.size < RARITIES.length && clientGlobalBuckets) {
+            for (const tier of selectedRarities) {
+                const bucket = clientGlobalBuckets[tier];
+
+                if  (!bucket)                           continue;
+                for (let i = 0; i < bucket.length; i++) testAndPush(bucket[i]);
+            }
+        } else for (let i = 0; i < characterPool.length; i++) testAndPush(characterPool[i]);
+
+        if (filtered.length > 1) sortCharacters(filtered, sortMode, true);
 
         invCacheSignature = cacheSig;
         invCachedFiltered = filtered;
@@ -492,13 +556,12 @@ function renderInventory(useCache = false) {
                 : "No characters match the current filter";
 
         grid.innerHTML = `<div class="col-span-full text-center py-8 text-slate-500 text-sm">${emptyMsg}</div>`;
-        paginationEls.forEach(el => el.classList.add("hidden"));
+        for (let i = 0; i < paginationEls.length; i++) paginationEls[i].classList.add("hidden");
 
         return;
     }
 
-    totalPages  = Math.max(1, Math.ceil(filtered.length / itemsPerPage));
-
+    totalPages = Math.max(1, Math.ceil(filtered.length / itemsPerPage));
     if (currentPage > totalPages) currentPage = totalPages;
 
     const startIndex    = (currentPage - 1) * itemsPerPage;
@@ -523,19 +586,18 @@ function renderInventory(useCache = false) {
     }).join("");
 
     if (totalPages > 1) {
-        paginationEls.forEach(el => el.classList.remove("hidden"));
-
-        document.querySelectorAll(".page-input")    .forEach(el => {el.value        = currentPage; el.max = totalPages});
-        document.querySelectorAll(".total-pages")   .forEach(el => {el.textContent  = totalPages});
-        document.querySelectorAll(".first-page")    .forEach(el => {el.disabled     = currentPage <= 1});
-        document.querySelectorAll(".prev-page")     .forEach(el => {el.disabled     = currentPage <= 1});
-        document.querySelectorAll(".next-page")     .forEach(el => {el.disabled     = currentPage >= totalPages});
-        document.querySelectorAll(".last-page")     .forEach(el => {el.disabled     = currentPage >= totalPages});
-    } else paginationEls                            .forEach(el => el.classList.add("hidden"));
+        for (let i = 0; i < paginationEls           .length; i++) paginationEls         [i].classList.remove("hidden");
+        for (let i = 0; i < invDom.pageInputs       .length; i++) {invDom.pageInputs    [i].value       = currentPage; invDom.pageInputs[i].max = totalPages}
+        for (let i = 0; i < invDom.totalPagesEls    .length; i++) invDom.totalPagesEls  [i].textContent = totalPages;
+        for (let i = 0; i < invDom.firstPageBtns    .length; i++) invDom.firstPageBtns  [i].disabled    = currentPage <= 1;
+        for (let i = 0; i < invDom.prevPageBtns     .length; i++) invDom.prevPageBtns   [i].disabled    = currentPage <= 1;
+        for (let i = 0; i < invDom.nextPageBtns     .length; i++) invDom.nextPageBtns   [i].disabled    = currentPage >= totalPages;
+        for (let i = 0; i < invDom.lastPageBtns     .length; i++) invDom.lastPageBtns   [i].disabled    = currentPage >= totalPages;
+    } else for (let i = 0; i < paginationEls        .length; i++) paginationEls         [i].classList.add("hidden");
 }
 
 function resetPageAndRender() {
     hideResultsSection();
     currentPage = 1;
-    renderInventory();
+    renderInventory(true);
 }

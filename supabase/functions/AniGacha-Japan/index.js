@@ -43,12 +43,16 @@ const GUARANTEED_B_PLUS = new Set(["SSR", "SR", "S", "A", "B"]);
 const GUARANTEED_A_PLUS = new Set(["SSR", "SR", "S", "A"]);
 const AUTO_LOCK_TIERS   = new Set(["SSR", "SR", "S"]);
 const FIFTY_FIFTY_TIERS = new Set(["SSR", "SR", "S"]);
+const VALID_DECK_SUITS  = new Set(["Spades", "Hearts", "Diamonds", "Clubs"]);
+const VALID_DECK_RANKS  = new Set(["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"]);
 const THEMED_KEYS       = ["ERA", "FRANCHISE", "GENRE", "SOURCE", "STUDIO", "TAG"];
 const rarityInfoMap     = new Map(RARITIES.map(r => [r.tier, r]));
 const SERVER_DATA_URL   = "https://frittutisna.github.io/AniGacha/supabase/functions/AniGacha-Japan/server-data.json";
+const JST_DATE_FMT      = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit"});
 
 let cachedData          = null;
 let dataLoadPromise     = null;
+let cachedDailyBanners  = null;
 let cachedTabiPrompts   = {date: null, prompts: null};
 
 function getGameData() {
@@ -326,12 +330,7 @@ function getKeysForAnimeIds(animeIds, gameData) {
     return keys;
 }
 
-function getJSTDateString() {return new Intl.DateTimeFormat("en-CA", {
-    timeZone    : "Asia/Tokyo",
-    year        : "numeric",
-    month       : "2-digit",
-    day         : "2-digit",
-}).format(new Date())}
+function getJSTDateString() {return JST_DATE_FMT.format(new Date())}
 
 function hashSeed(str) {
     let h = 1779033703 ^ str.length;
@@ -354,7 +353,9 @@ function mulberry32(seed) {return function () {
 }}
 
 function getDailyThemedBanners(gameData) {
-    const jstDate       = getJSTDateString();
+    const jstDate = getJSTDateString();
+    if (cachedDailyBanners && cachedDailyBanners.jstDate === jstDate) return cachedDailyBanners;
+
     const rng           = mulberry32(hashSeed(`anigacha-daily-${jstDate}`));
     const shuffledCats  = [...THEMED_KEYS];
 
@@ -365,18 +366,28 @@ function getDailyThemedBanners(gameData) {
 
     const activeCategories  = shuffledCats.slice(0, 2);
     const activeEntries     = {};
+    const activeTitles      = {};
 
     for (const cat of activeCategories) {
         const options   = gameData.themedOptions[cat];
         const chosen    = options[Math.floor(rng() * options.length)];
+        const idxs      = chosen.idxs;
+        const keys      = new Array(idxs.length);
+        const keySet    = new Set();
 
-        activeEntries[cat] = {
-            title   : chosen.title,
-            keys    : chosen.idxs.map(idx => gameData.charList[idx][0]),
-        };
+        for (let i = 0; i < idxs.length; i++) {
+            const k = gameData.charList[idxs[i]][0];
+            keys[i] = k;
+
+            keySet.add(k);
+        }
+
+        activeEntries   [cat] = {title: chosen.title, keys, keySet, tierMap: null};
+        activeTitles    [cat] = chosen.title;
     }
 
-    return {jstDate, activeCategories, activeEntries};
+    cachedDailyBanners = {jstDate, activeCategories, activeEntries, bannerPayload: {jstDate, activeCategories, activeTitles}};
+    return cachedDailyBanners;
 }
 
 function buildTierMapFromKeys(keys, gameData) {
@@ -638,10 +649,19 @@ serve(async (req) => {
             }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         }
 
-        const isLightCasinoAction = action === "CASINO_BLACKJACK" || action === "CASINO_ROULETTE" || action === "CASINO_FX";
+        const isLightAction = (
+            action  === "CASINO_BLACKJACK"  ||
+            action  === "CASINO_ROULETTE"   ||
+            action  === "CASINO_FX"         ||
+            action  === "TOGGLE_LOCK"       ||
+            action  === "CLAIM_DAILY_STARS" ||
+            action  === "LINK_ANILIST"      ||
+            action  === "UNLINK_ANILIST"    ||
+            (action === "SET_PROFILE" && !(body.photo && body.photo.uniqueKey))
+        );
 
         const [gameData, { data: existing, error: loadError }] = await Promise.all([
-            isLightCasinoAction ? Promise.resolve(null) : getGameData(),
+            isLightAction ? Promise.resolve(null) : getGameData(),
             adminClient.from("player_saves").select("save_data, save_version").eq("user_id", userId).maybeSingle()
         ]);
 
@@ -681,24 +701,18 @@ serve(async (req) => {
             }
         }
 
-        if (typeof save.sparkPoints.LIST    !== "number")                               save.sparkPoints.LIST       = 0;
-        if (typeof save.listPulls           !== "number")                               save.listPulls              = 0;
-        if (!Array.isArray(save.anilistAnimeIds))                                       save.anilistAnimeIds        = [];
-        if (!Array.isArray(save.linkedAnilistHistory))                                  save.linkedAnilistHistory   = [];
-        if (!save.fiftyFifty || typeof save.fiftyFifty !== "object")                    save.fiftyFifty             = {STANDARD: null, HOF: null, LIST: null, THEMED: {}};
+        if (typeof save.sparkPoints.LIST                !== "number")   save.sparkPoints.LIST       = 0;
+        if (typeof save.listPulls                       !== "number")   save.listPulls              = 0;
+        if (!Array.isArray(save.anilistAnimeIds))                       save.anilistAnimeIds        = [];
+        if (!Array.isArray(save.linkedAnilistHistory))                  save.linkedAnilistHistory   = [];
+        if (!save.fiftyFifty || typeof save.fiftyFifty  !== "object")   save.fiftyFifty             = {STANDARD: null, HOF: null, LIST: null, THEMED: {}};
 
-        const dailyBanners = isLightCasinoAction
-            ? {jstDate: getJSTDateString(), activeCategories: [], activeEntries: {}}
-            : getDailyThemedBanners(gameData);
+        const dailyBanners = isLightAction ? {jstDate: getJSTDateString(), activeCategories: [], activeEntries: {}, bannerPayload: null} : getDailyThemedBanners(gameData);
 
-        if (!save.fiftyFifty.THEMED || typeof save.fiftyFifty.THEMED !== "object" || Array.isArray(save.fiftyFifty.THEMED)) save.fiftyFifty.THEMED = {};
-        for (const [category, selection] of Object.entries(save.fiftyFifty.THEMED)) if (!THEMED_KEYS.includes(category) || !selection || selection.date !== dailyBanners.jstDate) delete save.fiftyFifty.THEMED[category];
+        if  (!save.fiftyFifty.THEMED || typeof save.fiftyFifty.THEMED !== "object" || Array.isArray(save.fiftyFifty.THEMED))                                                        save.fiftyFifty.THEMED = {};
+        for (const [category, selection] of Object.entries(save.fiftyFifty.THEMED)) if (!THEMED_KEYS.includes(category) || !selection || selection.date !== dailyBanners.jstDate)   delete save.fiftyFifty.THEMED[category];
 
-        const bannerPayload = {
-            jstDate             : dailyBanners.jstDate,
-            activeCategories    : dailyBanners.activeCategories,
-            activeTitles        : Object.fromEntries(Object.entries(dailyBanners.activeEntries).map(([cat, entry]) => [cat, entry.title]))
-        };
+        const bannerPayload = dailyBanners.bannerPayload;
 
         const emptyQuizDaily = () => ({
             date                : dailyBanners.jstDate,
@@ -2734,9 +2748,10 @@ serve(async (req) => {
             return new Response(JSON.stringify({tabiDaily: save.tabiDaily, tabiWeekly: save.tabiWeekly, stars: save.stars, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         }
 
-        const lockedSet             = new Set(save.lockedCards || []);
-        const playerAnilistAnimeSet = new Set(save.anilistAnimeIds.map(String));
-        const rolledResults         = [];
+        const lockedSet     = new Set(save.lockedCards || []);
+        const rolledResults = [];
+        let playerAnilistAnimeSet = null;
+        const getPlayerAnilistAnimeSet = () => playerAnilistAnimeSet || (playerAnilistAnimeSet = new Set(save.anilistAnimeIds.map(String)));
 
         if (action === "LINK_ANILIST") {
             const rawAnilist = typeof body.anilistUsername === "string" ? body.anilistUsername.trim().slice(0, 32) : "";
@@ -2787,7 +2802,7 @@ serve(async (req) => {
                     const availableCategories = dailyBanners.activeCategories;
 
                     if (!availableCategories.includes(bannerType))                          throw new Error("Banner not active today");
-                    if (!dailyBanners.activeEntries[bannerType].keys.includes(uniqueKey))   throw new Error("Character not in banner");
+                    if (!dailyBanners.activeEntries[bannerType].keySet.has(uniqueKey))      throw new Error("Character not in banner");
 
                     save.fiftyFifty.THEMED[bannerType] = {
                         date        : dailyBanners.jstDate,
@@ -2795,11 +2810,16 @@ serve(async (req) => {
                     };
                 } else if (bannerType === "LIST") {
                     if (!save.anilistUsername)                                              throw new Error("AniList account not linked");
-                    if (!char.animeId || !playerAnilistAnimeSet.has(char.animeId))          throw new Error("Character not in AniList");
+                    if (!char.animeId || !getPlayerAnilistAnimeSet().has(char.animeId))     throw new Error("Character not in AniList");
 
                     save.fiftyFifty.LIST            = uniqueKey;
                 } else save.fiftyFifty[bannerType]  = uniqueKey;
             }
+
+            const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
+            if (conflictResponse) return conflictResponse;
+
+            return new Response(JSON.stringify({fiftyFifty: save.fiftyFifty}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         } else if (action === "SUMMON") {
             const bannerType    = body.bannerType || "STANDARD";
             const isThemed      = THEMED_KEYS.includes(bannerType);
@@ -2824,8 +2844,11 @@ serve(async (req) => {
             const customRarities    = isHOF ? HOF_RARITIES : RARITIES;
             let categoryTierMap     = null;
 
-            if (isThemed) categoryTierMap = buildTierMapFromKeys(dailyBanners.activeEntries[bannerType].keys, gameData);
-            else if (isListBanner) {
+            if (isThemed) {
+                const entry = dailyBanners.activeEntries[bannerType];
+                if (!entry.tierMap) entry.tierMap = buildTierMapFromKeys(entry.keys, gameData);
+                categoryTierMap = entry.tierMap;
+            } else if (isListBanner) {
                 const listKeys = getKeysForAnimeIds(save.anilistAnimeIds, gameData);
                 if (listKeys.length === 0) throw new Error("No characters in the database matched your AniList");
                 categoryTierMap = buildTierMapFromKeys(listKeys, gameData);
@@ -2894,6 +2917,11 @@ serve(async (req) => {
             save.stars += rarityInfoMap.get(char.tier).sellValue * getSellMultiplier(count);
             delete save.inventory[key];
             for (const [slotId, assignedKey] of Object.entries(save.deck)) {if (assignedKey === key) delete save.deck[slotId]}
+
+            const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
+            if (conflictResponse) return conflictResponse;
+
+            return new Response(JSON.stringify({stars: save.stars, soldKey: key, deck: save.deck}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         } else if (action === "SELL_ALL") {
             for (const [key, count] of Object.entries(save.inventory)) {
                 if (count > 0 && !lockedSet.has(key)) {
@@ -2902,17 +2930,13 @@ serve(async (req) => {
                     if (char) {
                         save.stars += rarityInfoMap.get(char.tier).sellValue * getSellMultiplier(count);
                         delete save.inventory[key];
-                        for (const [slotId, assignedKey] of Object.entries(save.deck)) {
-                            if (assignedKey === key) delete save.deck[slotId];
-                        }
                     }
                 }
             }
-        } else if (action === "SAVE_DECK") {
-            const VALID_SUITS   = new Set(["Spades", "Hearts", "Diamonds", "Clubs"]);
-            const VALID_RANKS   = new Set(["R", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "2"]);
-            const incoming      = body.deck;
 
+            for (const [slotId, assignedKey] of Object.entries(save.deck)) if (!save.inventory[assignedKey]) delete save.deck[slotId];
+        } else if (action === "SAVE_DECK") {
+            const incoming = body.deck;
             if (!incoming || typeof incoming !== "object" || Array.isArray(incoming))   throw new Error("Invalid deck payload");
 
             const nextDeck  = {};
@@ -2922,7 +2946,7 @@ serve(async (req) => {
                 if (!uniqueKey) continue;
                 const [suit, rank] = String(slotId).split(":");
 
-                if (!VALID_SUITS.has(suit) || !VALID_RANKS.has(rank))                   throw new Error(`Invalid deck slot: ${slotId}`);
+                if (!VALID_DECK_SUITS.has(suit) || !VALID_DECK_RANKS.has(rank))         throw new Error(`Invalid deck slot: ${slotId}`);
                 if (typeof uniqueKey !== "string")                                      throw new Error("Invalid character key");
                 if (usedChars.has(uniqueKey))                                           throw new Error("Duplicate character in deck");
                 if (!(save.inventory[uniqueKey] > 0))                                   throw new Error("You must own every character in your deck");
@@ -2937,6 +2961,11 @@ serve(async (req) => {
             }
 
             save.deck = nextDeck;
+
+            const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
+            if (conflictResponse) return conflictResponse;
+
+            return new Response(JSON.stringify({deck: save.deck}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         } else if (action === "SPARK") {
             const {bannerType, uniqueKey}   = body;
             const isThemed                  = THEMED_KEYS.includes(bannerType);
@@ -2944,18 +2973,18 @@ serve(async (req) => {
             if (isThemed) {
                 const availableCategories = dailyBanners.activeCategories;
 
-                if (!availableCategories                            .includes(bannerType))  throw new Error("Banner not active today");
-                if (!dailyBanners.activeEntries[bannerType].keys    .includes(uniqueKey))   throw new Error("Character not in banner");
+                if (!availableCategories.includes(bannerType))                      throw new Error("Banner not active today");
+                if (!dailyBanners.activeEntries[bannerType].keySet.has(uniqueKey))  throw new Error("Character not in banner");
             } else if (bannerType === "LIST") {
                 if (!save.anilistUsername) throw new Error("AniList account not linked");
 
                 const char = gameData.charMap.get(uniqueKey);
-                if (!char?.animeId || !playerAnilistAnimeSet.has(char.animeId)) throw new Error("Character not in AniList");
+                if (!char?.animeId || !getPlayerAnilistAnimeSet().has(char.animeId)) throw new Error("Character not in AniList");
             }
 
             const char      = gameData.charMap.get(uniqueKey);
-            const cost      = char ? rarityInfoMap.get(char.tier).sparkCost : Infinity;
-            const sparkKey  = isThemed ? "THEMED" : bannerType;
+            const cost      = char      ? rarityInfoMap.get(char.tier).sparkCost    : Infinity;
+            const sparkKey  = isThemed  ? "THEMED"                                  : bannerType;
 
             if (!char)                                      throw new Error("Invalid character");
             if ((save.inventory[uniqueKey]  || 0) >= 6)     throw new Error("Character is already maxed out");
@@ -2972,11 +3001,23 @@ serve(async (req) => {
                 if (lockedSet.has(key)) lockedSet.delete    (key);
                 else                    lockedSet.add       (key);
             }
+
+            save.lockedCards = Array.from(lockedSet);
+
+            const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
+            if (conflictResponse) return conflictResponse;
+
+            return new Response(JSON.stringify({ok: true, lockedCards: save.lockedCards}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         } else if (action === "CLAIM_DAILY_STARS") {
             if (save.lastDailyStarsDate === dailyBanners.jstDate) throw new Error("Daily stars already claimed today");
 
             save.stars              +=  120;
             save.lastDailyStarsDate =   dailyBanners.jstDate;
+
+            const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
+            if (conflictResponse) return conflictResponse;
+
+            return new Response(JSON.stringify({stars: save.stars, lastDailyStarsDate: save.lastDailyStarsDate}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         } else if (action === "SET_PROFILE") {
             const currentJstYear    = dailyBanners.jstDate.slice(0, 4);
             const discordName       = typeof body.discordName === "string" ? body.discordName.trim().slice(0, 24) : "";
@@ -3040,7 +3081,9 @@ serve(async (req) => {
 
         const conflictResponse = await persistPlayerSave(adminClient, userId, saveVersion, save);
         if (conflictResponse) return conflictResponse;
-        return new Response(JSON.stringify({save, rolledResults, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+
+        const responsePayload = bannerPayload ? {save, rolledResults, dailyBanners: bannerPayload} : {save, rolledResults};
+        return new Response(JSON.stringify(responsePayload), {headers: {...corsHeaders, "Content-Type": "application/json"}});
     } catch (err) {return new Response(JSON.stringify({error: err.message}), {
         status  : 400,
         headers : { ...corsHeaders, "Content-Type": "application/json"}

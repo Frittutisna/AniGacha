@@ -201,7 +201,9 @@ function getMinSparkCost(bannerKey) {
     if (bannerKey === "STANDARD" || bannerKey === "HOF") {
         let minCost = Infinity;
 
-        for (const char of characterPool) {
+        for (let i = characterPool.length - 1; i >= 0; i--) {
+            const char = characterPool[i];
+
             if ((inventory[char.uniqueKey] || 0) < 6 && char.rarity.sparkCost < minCost) {
                 minCost = char.rarity.sparkCost;
                 if (minCost === 10) break;
@@ -219,13 +221,35 @@ function getMinSparkCost(bannerKey) {
             if ((inventory[key] || 0) >= 6) continue;
 
             const char = characterMap.get(key);
-            if (char && char.rarity.sparkCost < minCost) minCost = char.rarity.sparkCost;
+
+            if (char && char.rarity.sparkCost < minCost) {
+                minCost = char.rarity.sparkCost;
+                if (minCost === 10) break;
+            }
         }
 
         return minCost;
     }
 
-    const themed = THEMED_BANNERS[bannerKey];
+    const themed    = THEMED_BANNERS[bannerKey];
+    const idxs      = themed?.active?.idxs;
+
+    if (idxs && idxs.length > 0) {
+        let minCost = Infinity;
+
+        for (let i = idxs.length - 1; i >= 0; i--) {
+            const char = characterPool[idxs[i]];
+            if (!char || (inventory[char.uniqueKey] || 0) >= 6) continue;
+
+            if (char.rarity.sparkCost < minCost) {
+                minCost = char.rarity.sparkCost;
+                if (minCost === 10) break;
+            }
+        }
+
+        return minCost;
+    }
+
     if (!themed || !themed.active || !themed.active.eligibleKeys || themed.active.eligibleKeys.size === 0) return Infinity;
 
     let minCost = Infinity;
@@ -234,31 +258,38 @@ function getMinSparkCost(bannerKey) {
         if ((inventory[key] || 0) >= 6) continue;
 
         const char = characterMap.get(key);
-        if (char && char.rarity.sparkCost < minCost) minCost = char.rarity.sparkCost;
+
+        if (char && char.rarity.sparkCost < minCost) {
+            minCost = char.rarity.sparkCost;
+            if (minCost === 10) break;
+        }
     }
 
     return minCost;
 }
 
 function updateSparkButtonsUI() {
-    document.getElementById("spark-count-standard").textContent = sparkPoints.STANDARD.toLocaleString();
-    document.getElementById("spark-standard").disabled          = actionInFlight || !databaseReady || sparkPoints.STANDARD < getMinSparkCost("STANDARD");
-    document.getElementById("spark-count-hof").textContent      = sparkPoints.HOF.toLocaleString();
-    document.getElementById("spark-hof").disabled               = actionInFlight || !databaseReady || sparkPoints.HOF < getMinSparkCost("HOF");
+    document.getElementById("spark-count-standard").textContent = sparkPoints.STANDARD  .toLocaleString();
+    document.getElementById("spark-standard").disabled          = actionInFlight || !databaseReady || sparkPoints.STANDARD  < 10 || sparkPoints.STANDARD    < getMinSparkCost("STANDARD");
+    document.getElementById("spark-count-hof").textContent      = sparkPoints.HOF       .toLocaleString();
+    document.getElementById("spark-hof").disabled               = actionInFlight || !databaseReady || sparkPoints.HOF       < 10 || sparkPoints.HOF         < getMinSparkCost("HOF");
 
     const sparkListCountEl  = document.getElementById("spark-count-list");
     const sparkListBtnEl    = document.getElementById("spark-list");
 
     if (sparkListCountEl && sparkListBtnEl) {
-        sparkListCountEl.textContent    = (sparkPoints.LIST || 0).toLocaleString();
-        sparkListBtnEl.disabled         = actionInFlight || !databaseReady || !anilistUsername || (sparkPoints.LIST || 0) < getMinSparkCost("LIST");
+        const listPts                   = sparkPoints.LIST || 0;
+        sparkListCountEl.textContent    = listPts.toLocaleString();
+        sparkListBtnEl.disabled         = actionInFlight || !databaseReady || !anilistUsername || listPts < 10 || listPts < getMinSparkCost("LIST");
     }
+
+    const themedPtsStr = sparkPoints.THEMED.toLocaleString();
 
     ALL_THEMED_KEYS.forEach(key => {
         const banner = THEMED_BANNERS[key];
 
-        document.getElementById(banner.sparkCountElId)  .textContent    = sparkPoints.THEMED.toLocaleString();
-        document.getElementById(banner.sparkBtnElId)    .disabled       = actionInFlight || !databaseReady || !banner.active || sparkPoints.THEMED < getMinSparkCost(key);
+        document.getElementById(banner.sparkCountElId).textContent  = themedPtsStr;
+        document.getElementById(banner.sparkBtnElId).disabled       = actionInFlight || !databaseReady || !banner.active || sparkPoints.THEMED < 10 || sparkPoints.THEMED < getMinSparkCost(key);
     });
 }
 
@@ -284,8 +315,7 @@ function isCharacterEligibleForBanner(char, bannerKey) {
 
 const isCharacterSparkableInBanner = isCharacterEligibleForBanner;
 
-function getBannerFiftyFiftyKey(bannerKey) {
-    const todayJst = activeDailyJstDate || getCurrentJstDate();
+function getBannerFiftyFiftyKey(bannerKey, todayJst = activeDailyJstDate || getCurrentJstDate()) {
     let key = null;
 
     if (ALL_THEMED_KEYS.includes(bannerKey)) {
@@ -300,17 +330,19 @@ function getBannerFiftyFiftyKey(bannerKey) {
 }
 
 function updateFiftyFiftyButtonsUI() {
+    const todayJst = activeDailyJstDate || getCurrentJstDate();
+
     const setBtnState = (btnId, labelId, bannerKey, enabled) => {
         const btn       = document.getElementById(btnId);
         const labelEl   = document.getElementById(labelId);
 
         if (!btn || !labelEl) return;
 
-        const key   = getBannerFiftyFiftyKey(bannerKey);
+        const key   = getBannerFiftyFiftyKey(bannerKey, todayJst);
         const char  = key ? characterMap.get(key) : null;
 
         labelEl.textContent = char ? char.name : "None";
-        btn.disabled = actionInFlight || !databaseReady || !enabled;
+        btn.disabled        = actionInFlight || !databaseReady || !enabled;
 
         if (char) {
             btn.setAttribute("data-tooltip-title",  `50/50: ${char.name}`);
@@ -544,14 +576,24 @@ async function toggleCardLock(uniqueKey) {
             return;
         }
 
-        if (lockedCards.has(uniqueKey)) lockedCards.delete(uniqueKey);
-        else                            lockedCards.add(uniqueKey);
+        const wasLocked     = lockedCards.has(uniqueKey);
+        const hasLockFilter = getCheckedValues("#filter-lock-group").size > 0;
 
-        renderInventory();
+        if (wasLocked)  lockedCards.delete  (uniqueKey);
+        else            lockedCards.add     (uniqueKey);
+
+        renderInventory(!hasLockFilter);
         if (lastResults.length > 0 && !document.getElementById("results-section").classList.contains("hidden")) renderResults(lastResults, false, lastBannerType);
 
-        await sendGachaAction({ action: "TOGGLE_LOCK", uniqueKey });
-        if (lastResults.length > 0 && !document.getElementById("results-section").classList.contains("hidden")) renderResults(lastResults, false, lastBannerType);
+        const res = await sendGachaAction({action: "TOGGLE_LOCK", uniqueKey});
+
+        if (!res) {
+            if (wasLocked)  lockedCards.add     (uniqueKey);
+            else            lockedCards.delete  (uniqueKey);
+
+            renderInventory(!hasLockFilter);
+            if (lastResults.length > 0 && !document.getElementById("results-section").classList.contains("hidden")) renderResults(lastResults, false, lastBannerType);
+        }
     } finally {
         lockInFlight = false;
         updateLockButtonsUI();
@@ -573,13 +615,23 @@ async function sellCharacter(uniqueKey) {
             return;
         }
 
-        stars += char.rarity.sellValue * getSellMultiplier(count);
+        const prevStars =   stars;
+        stars           +=  char.rarity.sellValue * getSellMultiplier(count);
+
         delete inventory[uniqueKey];
 
         updateStarsUI   ();
         renderInventory ();
 
-        await sendGachaAction({action: "SELL", uniqueKey});
+        const res = await sendGachaAction({action: "SELL", uniqueKey});
+
+        if (!res) {
+            stars                   = prevStars;
+            inventory[uniqueKey]    = count;
+
+            updateStarsUI   ();
+            renderInventory ();
+        }
     } finally {
         sellInFlight = false;
         updateSellButtonsUI();

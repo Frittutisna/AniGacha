@@ -1,11 +1,39 @@
+let cachedListTierMapVer    = -1;
+let cachedListTierMap       = null;
+
 function buildClientGlobalBuckets() {
+    if (clientGlobalBuckets) return clientGlobalBuckets;
+
     const buckets = {};
     RARITIES.forEach(r => {buckets[r.tier] = []});
 
-    for (const c of characterPool) {buckets[c.rarity.tier].push(c)}
+    for (let i = 0; i < characterPool.length; i++) {
+        const c = characterPool[i];
+        buckets[c.rarity.tier].push(c);
+    }
+
     RARITIES.forEach(r => {if (buckets[r.tier].length === 0 && characterPool.length > 0) buckets[r.tier].push(characterPool[0])});
 
+    clientGlobalBuckets = buckets;
     return buckets;
+}
+
+function getClientCategoryTierMap(bannerType, globalBuckets) {
+    if (bannerType === "LIST") {
+        if (cachedListTierMap && cachedListTierMapVer === clientAnilistEligibleVer) return cachedListTierMap;
+
+        cachedListTierMap       = buildClientTierMapFromKeys(anilistEligibleKeys, globalBuckets);
+        cachedListTierMapVer    = clientAnilistEligibleVer;
+
+        return cachedListTierMap;
+    }
+
+    const active = THEMED_BANNERS[bannerType]?.active;
+
+    if (!active)            return null;
+    if (!active._tierMap)   active._tierMap = buildClientTierMapFromKeys(active.eligibleKeys, globalBuckets);
+
+    return active._tierMap;
 }
 
 function buildClientTierMapFromKeys(eligibleKeys, globalBuckets) {
@@ -75,18 +103,14 @@ function handleGuestGachaAction(payload) {
         const isHOF             = bannerType === "HOF";
         const customRarities    = isHOF ? HOF_RARITIES : RARITIES;
         const globalBuckets     = buildClientGlobalBuckets();
-
-        const categoryTierMap = isThemed
-            ? buildClientTierMapFromKeys(THEMED_BANNERS[bannerType].active.eligibleKeys, globalBuckets)
-            : (isListBanner ? buildClientTierMapFromKeys(anilistEligibleKeys, globalBuckets) : null);
-
-        const todayJst      = activeDailyJstDate || getCurrentJstDate();
-        let activeFiftyKey  = null;
+        const categoryTierMap   = (isThemed || isListBanner) ? getClientCategoryTierMap(bannerType, globalBuckets) : null;
+        const todayJst          = activeDailyJstDate || getCurrentJstDate();
+        let activeFiftyKey      = null;
 
         if (isThemed) {
             const themedSelection = fiftyFifty.THEMED?.[bannerType];
             if (themedSelection?.date === todayJst) activeFiftyKey = themedSelection.uniqueKey;
-        } else                                      activeFiftyKey = fiftyFifty[bannerType] || null;
+        } else activeFiftyKey = fiftyFifty[bannerType] || null;
 
         let activeFiftyChar = activeFiftyKey ? characterMap.get(activeFiftyKey) : null;
 
@@ -141,15 +165,10 @@ function handleGuestGachaAction(payload) {
             for (const [slotId, assignedKey] of Object.entries(playerDeck)) {if (assignedKey === key) delete playerDeck[slotId]}
         }
     } else if (action === "SELL_ALL") {
-        for (const [key, count] of Object.entries(inventory)) {
-            if (count > 0 && !lockedCards.has(key)) {
-                delete inventory[key];
-                for (const [slotId, assignedKey] of Object.entries(playerDeck)) {if (assignedKey === key) delete playerDeck[slotId]}
-            }
-        }
-    } else if (action === "SAVE_DECK") {
-        playerDeck = payload.deck && typeof payload.deck === "object" ? {...payload.deck} : {};
-    } else if (action === "SPARK") {
+        for (const [key,    count]          of Object.entries(inventory))   if (count > 0 && !lockedCards.has(key)) delete inventory    [key];
+        for (const [slotId, assignedKey]    of Object.entries(playerDeck))  if (!inventory[assignedKey])            delete playerDeck   [slotId];
+    } else if (action === "SAVE_DECK") playerDeck = payload.deck && typeof payload.deck === "object" ? {...payload.deck} : {};
+    else if (action === "SPARK") {
         const {bannerType, uniqueKey}   = payload;
         const char                      = characterMap.get(uniqueKey);
         const sparkKey                  = ALL_THEMED_KEYS.includes(bannerType) ? "THEMED" : bannerType;
@@ -190,10 +209,15 @@ function handleGuestGachaAction(payload) {
         }
     }
 
-    updateStarsUI               ();
-    updateSparkButtonsUI        ();
-    updateFiftyFiftyButtonsUI   ();
-    renderInventory             ();
+    if (action === "TOGGLE_LOCK") {
+        const hasLockFilter = getCheckedValues("#filter-lock-group").size > 0;
+        renderInventory(!hasLockFilter);
+    } else {
+        updateStarsUI               ();
+        updateSparkButtonsUI        ();
+        updateFiftyFiftyButtonsUI   ();
+        renderInventory             ();
+    }
 
     return {rolledResults};
 }
@@ -312,10 +336,20 @@ async function sendGachaAction(payload) {
 
         if (data.save) applySaveState(data.save);
         else {
-            if (typeof data.stars === "number") {
-                stars = data.stars;
-                updateStarsUI();
-            }
+            if (typeof data.stars               === "number")   stars               = data.stars;
+            if (typeof data.lastDailyStarsDate  === "string")   lastDailyStarsDate  = data.lastDailyStarsDate;
+            if (Array.isArray(data.lockedCards))                lockedCards         = new Set(data.lockedCards);
+            if (data.soldKey && inventory[data.soldKey])        delete inventory[data.soldKey];
+            if (data.deck && typeof data.deck   === "object")   playerDeck          = {...data.deck};
+
+            if (data.fiftyFifty && typeof data.fiftyFifty === "object") fiftyFifty = {
+                STANDARD    : data.fiftyFifty.STANDARD  || null,
+                HOF         : data.fiftyFifty.HOF       || null,
+                LIST        : data.fiftyFifty.LIST      || null,
+                THEMED      : data.fiftyFifty.THEMED    || {}
+            };
+
+            if (typeof data.stars === "number" || typeof data.lastDailyStarsDate === "string") updateStarsUI();
 
             if (data.casinoDailyBet && typeof data.casinoDailyBet === "object") {
                 casinoDailyBet = {...data.casinoDailyBet};

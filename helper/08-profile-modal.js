@@ -123,7 +123,11 @@ function updatePhotoModalPreview() {
     frame.className = `h-0 min-h-full aspect-square rounded-xl overflow-hidden ${getRarityBgClass(tier)} ${getRarityBorderClass(tier)} flex items-center justify-center`;
 
     if (char && char.imageUrl) {
-        img.src = char.imageUrl;
+        if (img.dataset.charKey !== char.uniqueKey) {
+            img.src             = char.imageUrl;
+            img.dataset.charKey = char.uniqueKey;
+        }
+
         img.style.cssText = buildPhotoTransformStyle(draftPhoto);
 
         img         .classList.remove   ("hidden");
@@ -150,22 +154,27 @@ function updatePhotoModalPreview() {
 }
 
 function renderPhotoPickerGrid() {
-    const grid  = document.getElementById("photo-char-grid");
-    const query = document.getElementById("photo-char-search").value.trim().toLowerCase();
+    const grid          = document.getElementById("photo-char-grid");
+    const query         = document.getElementById("photo-char-search").value.trim().toLowerCase();
+    const ownedChars    = [];
+    const invKeys       = Object.keys(inventory);
 
-    const ownedChars = characterPool.filter(c => {
-        if (!(inventory[c.uniqueKey] > 0) || !c.imageUrl)   return false;
-        if (!query)                                         return true;
+    for (let i = 0; i < invKeys.length; i++) {
+        const key = invKeys[i];
+        if (!(inventory[key] > 0)) continue;
 
-        return c.name.toLowerCase().includes(query) ||
-               (c.animeRomaji   && c.animeRomaji    .toLowerCase().includes(query)) ||
-               (c.animeEnglish  && c.animeEnglish   .toLowerCase().includes(query));
-    });
+        const c = characterMap.get(key);
+        if (!c || !c.imageUrl) continue;
+
+        if (!query || c.nameLower.includes(query) || c.animeRomajiLower.includes(query) || c.animeEnglishLower.includes(query)) ownedChars.push(c);
+    }
 
     if (ownedChars.length === 0) {
         grid.innerHTML = `<div class="col-span-full text-center py-6 text-xs text-slate-500">No owned characters found</div>`;
         return;
     }
+
+    ownedChars.sort(popularityTiebreaker);
 
     grid.innerHTML = ownedChars.slice(0, 100).map(c => {
         const selected = draftPhoto.uniqueKey === c.uniqueKey ? "ring-2 ring-indigo-500" : "";
@@ -173,7 +182,7 @@ function renderPhotoPickerGrid() {
         return `
             <button type="button" data-pick-photo="${escapeHTML(c.uniqueKey)}" title="${escapeHTML(c.name)}"
                 class="aspect-square rounded-lg overflow-hidden ${c.rarity.border} ${selected} bg-slate-200 dark:bg-slate-800 hover:scale-105 transition">
-                <img src="${c.imageUrl}" alt="${escapeHTML(c.name)}" loading="lazy" class="w-full h-full object-cover object-top"/>
+                <img src="${c.imageUrl}" alt="${escapeHTML(c.name)}" loading="lazy" decoding="async" class="w-full h-full object-cover object-top"/>
             </button>
         `;
     }).join("");
@@ -208,8 +217,13 @@ document.getElementById("unlink-anilist-btn")?.addEventListener("click", async (
     if (res) updatePhotoModalPreview();
 });
 
-document.getElementById("photo-modal")          .addEventListener("click", (e) => {if (e.target.id === "photo-modal") document.getElementById("photo-modal").classList.add("hidden")});
-document.getElementById("photo-char-search")    .addEventListener("input", renderPhotoPickerGrid);
+let photoSearchDebounceId = null;
+document.getElementById("photo-modal").addEventListener("click", (e) => {if (e.target.id === "photo-modal") document.getElementById("photo-modal").classList.add("hidden")});
+
+document.getElementById("photo-char-search").addEventListener("input", () => {
+    clearTimeout(photoSearchDebounceId);
+    photoSearchDebounceId = setTimeout(renderPhotoPickerGrid, 120);
+});
 
 document.getElementById("photo-char-grid").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pick-photo]");
@@ -220,11 +234,16 @@ document.getElementById("photo-char-grid").addEventListener("click", (e) => {
     const char = characterMap.get(key);
     if (!char) return;
 
+    const grid = document.getElementById("photo-char-grid");
+    const prev = grid.querySelector(".ring-2.ring-indigo-500");
+
+    if (prev && prev !== btn) prev.classList.remove("ring-2", "ring-indigo-500");
+    btn.classList.add("ring-2", "ring-indigo-500");
+
     draftPhoto.uniqueKey    = key;
     draftPhoto.tier         = char.rarity.tier;
 
-    updatePhotoModalPreview ();
-    renderPhotoPickerGrid   ();
+    updatePhotoModalPreview();
 });
 
 document.getElementById("photo-x").addEventListener("input", (e) => {
