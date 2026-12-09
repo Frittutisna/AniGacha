@@ -34,7 +34,7 @@
         </tr>
         <tr>
             <td><code>index.js</code></td>
-            <td>Server-authoritative Deno backend validating user sessions, RNG summons, star balances, spark redemptions, 50/50 targets, AniList GraphQL queries, AMQ/Tabi sessions/rewards, and casino payouts</td>
+            <td>Server-authoritative Deno backend validating user sessions, RNG summons, star balances, spark redemptions, 50/50 targets, AniList GraphQL queries, player search, AMQ/Tabi sessions/rewards, and casino payouts</td>
         </tr>
         <tr>
             <td><code>index.html</code></td>
@@ -74,7 +74,7 @@
         </tr>
         <tr>
             <td><code>09-auth-share.js</code></td>
-            <td>Loads read-only public collections, copies share URLs to clipboard, and handles log-in/out transitions</td>
+            <td>Handles player search, loads read-only public collections, copies share URLs to clipboard, and manages log-in/out transitions</td>
         </tr>
         <tr>
             <td><code>10-quiz.js</code></td>
@@ -901,6 +901,7 @@ $$\text{Stations Moved} = \max\!\left(1,\; \min\!\left(S_{\max},\; \left\lceil r
 * **Customization**:
   * **Avatar**: Choose any owned character portrait and customize XY offset, zoom, and rotation
   * **Limit**: Custom display names and new AniList account switches are each allowed **once per calendar year**, while reverting to your previous Discord/AniList usernames are always free
+* **Player Search**: Searches players by display name or linked AniList username (ranked by exact, prefix, and substring matches) to jump directly to their read-only shared collection
 * **Share**: Generates a URL that displays a read-only view of the player's profile, linked AniList account, owned characters, and Deck Collection
 
 ## Others

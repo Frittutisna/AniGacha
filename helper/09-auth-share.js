@@ -95,7 +95,7 @@ async function loadSharedCollection(target, {pushHistory = false, fallbackRedire
         if (nextQuery) window.history.pushState({}, "", `${window.location.origin}${window.location.pathname}${nextQuery}`);
     }
 
-    if (typeof syncPageNavigation === "function") syncPageNavigation("HOME");
+    if (typeof syncPageNavigation === "function") syncPageNavigation("SHARED");
 
     renderInventory();
     window.scrollTo({top: 0, behavior: "instant"});

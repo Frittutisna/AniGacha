@@ -579,7 +579,8 @@ const PAGE_NAV_ICONS = {
     HOME    : '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
     QUIZ    : '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
     CASINO  : '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1" fill="currentColor"/>',
-    TABI    : '<rect x="4" y="3" width="16" height="16" rx="2"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m18 22-2-3"/><circle cx="8" cy="15" r="1"/><circle cx="16" cy="15" r="1"/>'
+    TABI    : '<rect x="4" y="3" width="16" height="16" rx="2"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m18 22-2-3"/><circle cx="8" cy="15" r="1"/><circle cx="16" cy="15" r="1"/>',
+    SHARED  : '<path d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"/>'
 };
 
 const PAGE_NAV_LABELS = {
@@ -596,10 +597,12 @@ function syncPageNavigation(currentPage = "HOME") {
 
     if (!trigger || !icon || !menu) return;
 
-    const activePage    = PAGE_NAV_LABELS[currentPage] ? currentPage : "HOME";
+    const isSharedPage  = currentPage === "SHARED" || (currentPage === "HOME" && isSharedView);
+    const activePage    = isSharedPage ? "SHARED"               : (PAGE_NAV_LABELS[currentPage] ? currentPage : "HOME");
+    const activeLabel   = isSharedPage ? "Shared Collection"    : PAGE_NAV_LABELS[activePage];
     icon.innerHTML      = PAGE_NAV_ICONS[activePage];
 
-    trigger.setAttribute("aria-label", `Open page navigation; currently on the ${PAGE_NAV_LABELS[activePage]} page`);
+    trigger.setAttribute("aria-label", `Open page navigation; currently on the ${activeLabel} page`);
 
     menu.innerHTML = Object.entries(PAGE_NAV_LABELS)
         .filter(([page]) => page !== activePage)
