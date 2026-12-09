@@ -94,44 +94,148 @@ function aniQuizTitle(song) {
     return lang === "JP" ? (song.romaji || song.english || "") : (song.english || song.romaji || "");
 }
 
-function aniQuizAccepted(song) {return [song.romaji, song.english, ...(Array.isArray(song.alts) ? song.alts : [])].filter(Boolean).map(aniQuizNorm)}
+function aniQuizAccepted(song) {
+    if (!song)                  return [];
+    if (song._acceptedNorms)    return song._acceptedNorms;
 
-let aniQuizLoadPromise  = null;
-let aniQuizPoolCache    = new Map();
-const AMQ_AUDIO_PREFIX  = "https://naedist.animemusicquiz.com/";
+    const norms         = [song.romaji, song.english, ...(Array.isArray(song.alts) ? song.alts : [])].filter(Boolean).map(aniQuizNorm);
+    song._acceptedNorms = norms;
+
+    return norms;
+}
+
+const AMQ_AUDIO_PREFIX      = "https://naedist.animemusicquiz.com/";
+const QUIZ_CAT_MAP          = ["op", "ed", "in"];
+const aniQuizCollator       = new Intl.Collator();
+let aniQuizLoadPromise      = null;
+let aniQuizPoolCache        = new Map();
+let aniQuizSongByUrl        = new Map();
+let aniQuizNamesSorted      = false;
+let aniQuizLastQuery        = "";
+let aniQuizLastMatchedItems = null;
+let aniQuizPreloadAudio     = null;
+let aniQuizPreloadedIndex   = -1;
+
+const aniQuizDom = {
+    loading         : document.getElementById("quiz-loading"),
+    setup           : document.getElementById("quiz-setup"),
+    active          : document.getElementById("quiz-active"),
+    result          : document.getElementById("quiz-result"),
+    startBtn        : document.getElementById("quiz-start"),
+    poolCount       : document.getElementById("quiz-pool-count"),
+    multPreview     : document.getElementById("quiz-mult-preview"),
+    legTime         : document.getElementById("quiz-leg-time"),
+    legMode         : document.getElementById("quiz-leg-mode"),
+    legVintage      : document.getElementById("quiz-leg-vintage"),
+    legDiff         : document.getElementById("quiz-leg-diff"),
+    legType         : document.getElementById("quiz-leg-type"),
+    legChant        : document.getElementById("quiz-leg-chant"),
+    singleWrap      : document.getElementById("quiz-timer-single"),
+    splitWrap       : document.getElementById("quiz-timer-2-8"),
+    timeBar         : document.getElementById("quiz-time-bar"),
+    timeBarSound    : document.getElementById("quiz-time-bar-sound"),
+    timeBarExtra    : document.getElementById("quiz-time-bar-extra"),
+    progress        : document.getElementById("quiz-progress"),
+    score           : document.getElementById("quiz-score"),
+    streak          : document.getElementById("quiz-streak"),
+    best            : document.getElementById("quiz-best"),
+    audio           : document.getElementById("quiz-audio"),
+    entryWrap       : document.getElementById("quiz-entry-wrap"),
+    mcWrap          : document.getElementById("quiz-mc-wrap"),
+    answerInput     : document.getElementById("quiz-answer"),
+    answerReveal    : document.getElementById("quiz-answer-reveal"),
+    suggestions     : document.getElementById("quiz-suggestions"),
+    submitBtn       : document.getElementById("quiz-submit"),
+    skipBtn         : document.getElementById("quiz-skip"),
+    endBtn          : document.getElementById("quiz-end"),
+    missionsWrap    : document.getElementById("quiz-missions"),
+    quizEarned      : document.getElementById("quiz-earned"),
+    missionEarned   : document.getElementById("quiz-mission-earned")
+};
+
+[aniQuizDom.timeBar, aniQuizDom.timeBarSound, aniQuizDom.timeBarExtra].forEach(bar => {
+    if (!bar) return;
+
+    bar.style.transformOrigin   = "left center";
+    bar.style.willChange        = "transform";
+});
+
+function aniQuizEnsureNamesSorted() {
+    if (aniQuizNamesSorted) return;
+
+    aniQuizNames.sort((a, b) => a.norm.length - b.norm.length || aniQuizCollator.compare(a.title, b.title));
+    aniQuizNamesSorted = true;
+}
 
 function loadAniQuizData() {
     if (aniQuizLoadPromise) return aniQuizLoadPromise;
 
     aniQuizLoadPromise = (async () => {
-        const loading = document.getElementById("quiz-loading");
+        const loading = aniQuizDom.loading;
         loading?.classList.remove("hidden");
 
         try {
             const res = await fetch("./supabase/functions/AniGacha-Japan/quiz-data.json");
             if (!res.ok) throw new Error("Failed to fetch quiz-data.json (HTTP " + res.status + ")");
-
             const {names, songs} = await res.json();
-            aniQuizNames = (Array.isArray(names) ? names : []).map(title => ({title, norm: aniQuizNorm(title)}));
 
-            aniQuizSongs = (Array.isArray(songs) ? songs : []).map(([audioSuffix, romaji, english, alts, , chanting, year, difficulty, type, song, artist_raw, songLength]) => ({
-                video_url       : audioSuffix.startsWith("http")        ? audioSuffix           : AMQ_AUDIO_PREFIX + audioSuffix,
-                romaji, english, alts, type,
-                chanting        : chanting === 1                        ? "yes"                 : "no",
-                vintage         : year                                  ? String(year)          : "",
-                difficulty,
-                songLength      : Number.isFinite(Number(songLength))   ? Number(songLength)    : null,
-                start_sample    : 0,
-                song, artist_raw
-            }));
+            const rawNames = Array.isArray(names) ? names : [];
+            const rawSongs = Array.isArray(songs) ? songs : [];
 
-            aniQuizPoolCache.clear  ();
-            aniQuizBuildMcIndex     ();
+            aniQuizNames            = new Array(rawNames.length);
+            aniQuizNamesSorted      = false;
+            aniQuizLastQuery        = "";
+            aniQuizLastMatchedItems = null;
 
-            document.getElementById("quiz-loading")?.classList.add("hidden");
+            for (let i = 0; i < rawNames.length; i++) {
+                const title     = rawNames[i];
+                aniQuizNames[i] = {title, norm: aniQuizNorm(title)};
+            }
 
+            aniQuizSongs = new Array(rawSongs.length);
+            aniQuizSongByUrl.clear();
+
+            for (let i = 0; i < rawSongs.length; i++) {
+                const [audioSuffix, romaji, english, alts, catCode, chanting, year, difficulty, type, song, artist_raw, songLength] = rawSongs[i];
+
+                const video_url = audioSuffix.startsWith("http") ? audioSuffix : AMQ_AUDIO_PREFIX + audioSuffix;
+                let category    = QUIZ_CAT_MAP[catCode] || null;
+
+                if (!category && type) {
+                    const lowerType = String(type).toLowerCase();
+                    category        = lowerType.includes("opening") ? "op" : lowerType.includes("ending") ? "ed" : lowerType.includes("insert") ? "in" : null;
+                }
+
+                const isChanting    = chanting === 1;
+                const yearNum       = year ? Number(year) : null;
+                const diffNum       = difficulty != null && difficulty !== "" ? Number(difficulty) : null;
+                const parsedLen     = Number(songLength);
+
+                const songObj = {
+                    video_url, romaji, english, alts, type, category,
+                    chanting        : isChanting ? "yes" : "no",
+                    isChanting,
+                    vintage         : year                          ? String(year)  : "",
+                    yearNum         : Number.isFinite(yearNum)      ? yearNum       : null,
+                    difficulty,
+                    diffNum         : Number.isFinite(diffNum)      ? diffNum       : null,
+                    songLength      : Number.isFinite(parsedLen)    ? parsedLen     : null,
+                    start_sample    : 0,
+                    song, artist_raw
+                };
+
+                aniQuizSongs[i] = songObj;
+                aniQuizSongByUrl.set(video_url, songObj);
+            }
+
+            aniQuizPoolCache.clear          ();
+            aniQuizResetMcIndex             ();
+            loading?.classList.add          ("hidden");
             aniQuizRenderMissions           ();
             aniQuizUpdateSettingsPreview    ();
+
+            if (typeof requestIdleCallback === "function")  requestIdleCallback (() => aniQuizEnsureNamesSorted(), {timeout: 1500});
+            else                                            setTimeout          (() => aniQuizEnsureNamesSorted(), 0);
         } catch (e) {
             aniQuizLoadPromise = null;
             if (loading) loading.textContent = "Quiz data could not be loaded: " + e.message;
@@ -198,72 +302,78 @@ function aniQuizMultiplier(settings, best) {
     };
 }
 
+let aniQuizLastTimerMode = null;
+
 function aniQuizUpdateTimerBars(s, elapsed, total) {
-    const isTwoEight    = s.sound === 2 && s.extra === 8;
-    const singleWrap    = document.getElementById("quiz-timer-single");
-    const splitWrap     = document.getElementById("quiz-timer-2-8");
+    const isTwoEight = s.sound === 2 && s.extra === 8;
+
+    if (aniQuizLastTimerMode !== isTwoEight) {
+        aniQuizLastTimerMode = isTwoEight;
+
+        aniQuizDom.singleWrap?. classList.toggle("hidden", isTwoEight);
+        aniQuizDom.splitWrap?.  classList.toggle("hidden", !isTwoEight);
+    }
 
     if (isTwoEight) {
-        singleWrap  .classList.add      ("hidden");
-        splitWrap   .classList.remove   ("hidden");
+        const shortRem = Math.max(0, Math.min(2, 2 - elapsed));
+        const longRem  = Math.max(0, Math.min(8, 8 - Math.max(0, elapsed - 2)));
 
-        const shortRem  = Math.max(0, Math.min(2, 2 - elapsed));
-        const longRem   = Math.max(0, Math.min(8, 8 - Math.max(0, elapsed - 2)));
-
-        document.getElementById("quiz-time-bar-extra").style.width  = `${(shortRem  / 2) * 100}%`;
-        document.getElementById("quiz-time-bar-sound").style.width  = `${(longRem   / 8) * 100}%`;
+        if (aniQuizDom.timeBarExtra) aniQuizDom.timeBarExtra.style.transform = `scaleX(${shortRem / 2})`;
+        if (aniQuizDom.timeBarSound) aniQuizDom.timeBarSound.style.transform = `scaleX(${longRem  / 8})`;
     } else {
-        splitWrap   .classList.add      ("hidden");
-        singleWrap  .classList.remove   ("hidden");
-
         const remaining = Math.max(0, total - elapsed);
-        document.getElementById("quiz-time-bar").style.width = `${(remaining / total) * 100}%`;
+        if (aniQuizDom.timeBar) aniQuizDom.timeBar.style.transform = `scaleX(${remaining / total})`;
     }
 }
 
 function aniQuizGetFilteredPool(settings) {
     if (!settings.cats.length) return [];
 
-    const cacheKey = JSON.stringify([
-        settings.cats,
-        settings.chanting,
-        settings.vintageMin,
-        settings.vintageMax,
-        settings.diffMin,
-        settings.diffMax
-    ]);
+    const hasOp     = settings.cats.includes("op");
+    const hasEd     = settings.cats.includes("ed");
+    const hasIn     = settings.cats.includes("in");
+    const catMask   = (hasOp ? 1 : 0) | (hasEd ? 2 : 0) | (hasIn ? 4 : 0);
 
+    const cacheKey = `${catMask}|${settings.chanting ? 1 : 0}|${settings.vintageMin ?? ""}|${settings.vintageMax ?? ""}|${settings.diffMin ?? ""}|${settings.diffMax ?? ""}`;
     if (aniQuizPoolCache.has(cacheKey)) return aniQuizPoolCache.get(cacheKey);
 
-    const pool = aniQuizSongs.filter(s => {
-        const t         = String(s.type || "").toLowerCase();
-        const category  = t.includes("opening") ? "op" : t.includes("ending") ? "ed" : t.includes("insert") ? "in" : null;
+    const vMin          = settings.vintageMin;
+    const vMax          = settings.vintageMax;
+    const dMin          = settings.diffMin;
+    const dMax          = settings.diffMax;
+    const checkVintage  = vMin !== null || vMax !== null;
+    const checkDiff     = dMin !== null || dMax !== null;
+    const allowChanting = settings.chanting;
+    const pool          = [];
 
-        if (!category || !settings.cats.includes(category)) return false;
+    for (let i = 0; i < aniQuizSongs.length; i++) {
+        const s = aniQuizSongs[i];
 
-        const hasChanting = ["yes", "true", "1"].includes(String(s.chanting ?? "no").toLowerCase());
-        if (!settings.chanting && hasChanting) return false;
+        if      (s.category === "op") if (!hasOp)   continue;
+        else if (s.category === "ed") if (!hasEd)   continue;
+        else if (s.category === "in") if (!hasIn)   continue;
+        else                                        continue;
 
-        if (settings.vintageMin !== null || settings.vintageMax !== null) {
-            const yearMatch = String(s.vintage || "").match(/\b(19\d{2}|20\d{2})\b/);
-            if (!yearMatch) return false;
+        if (!allowChanting && s.isChanting) continue;
 
-            const year = Number(yearMatch[1]);
+        if (checkVintage) {
+            const year = s.yearNum;
 
-            if (settings.vintageMin !== null && year <  settings.vintageMin) return false;
-            if (settings.vintageMax !== null && year >= settings.vintageMax) return false;
+            if (year === null)                  continue;
+            if (vMin !== null && year <  vMin)  continue;
+            if (vMax !== null && year >= vMax)  continue;
         }
 
-        if (settings.diffMin !== null || settings.diffMax !== null) {
-            const diff = parseFloat(s.difficulty);
+        if (checkDiff) {
+            const diff = s.diffNum;
 
-            if (!Number.isFinite(diff))                                     return false;
-            if (settings.diffMin !== null && diff <     settings.diffMin)   return false;
-            if (settings.diffMax !== null && diff >=    settings.diffMax)   return false;
+            if (diff === null)                  continue;
+            if (dMin !== null && diff <  dMin)  continue;
+            if (dMax !== null && diff >= dMax)  continue;
         }
 
-        return true;
-    });
+        pool.push(s);
+    }
 
     aniQuizPoolCache.set(cacheKey, pool);
     return pool;
@@ -274,19 +384,14 @@ function aniQuizUpdateSettingsPreview() {
     const {value, parts}    = aniQuizMultiplier(settings, 0);
     const fmtLeg            = (n) => `×${Number(n.toFixed(2))}`;
 
-    const setLeg = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = fmtLeg(val);
-    };
+    if (aniQuizDom.legTime)     aniQuizDom.legTime      .textContent = fmtLeg(parts.timeM);
+    if (aniQuizDom.legMode)     aniQuizDom.legMode      .textContent = fmtLeg(parts.modeM);
+    if (aniQuizDom.legVintage)  aniQuizDom.legVintage   .textContent = fmtLeg(parts.vintageM);
+    if (aniQuizDom.legDiff)     aniQuizDom.legDiff      .textContent = fmtLeg(parts.diffM);
+    if (aniQuizDom.legType)     aniQuizDom.legType      .textContent = fmtLeg(parts.catM);
+    if (aniQuizDom.legChant)    aniQuizDom.legChant     .textContent = fmtLeg(parts.chantM);
 
-    setLeg("quiz-leg-time",     parts.timeM);
-    setLeg("quiz-leg-mode",     parts.modeM);
-    setLeg("quiz-leg-vintage",  parts.vintageM);
-    setLeg("quiz-leg-diff",     parts.diffM);
-    setLeg("quiz-leg-type",     parts.catM);
-    setLeg("quiz-leg-chant",    parts.chantM);
-
-    const multEl = document.getElementById("quiz-mult-preview");
+    const multEl = aniQuizDom.multPreview;
 
     if (multEl) {
         const rounded       = Math.round(value * 100) / 100;
@@ -305,7 +410,7 @@ function aniQuizUpdateSettingsPreview() {
 
     const poolCount = aniQuizGetFilteredPool(settings).length;
     const isValid   = poolCount >= 100 && poolCount >= settings.count;
-    const poolEl    = document.getElementById("quiz-pool-count");
+    const poolEl    = aniQuizDom.poolCount;
 
     if (poolEl) {
         poolEl.textContent = poolCount.toLocaleString();
@@ -317,8 +422,7 @@ function aniQuizUpdateSettingsPreview() {
         poolEl.className = `font-bold tabular-nums ${songColor}`;
     }
 
-    const startBtn = document.getElementById("quiz-start");
-    if (startBtn) startBtn.disabled = !isValid;
+    if (aniQuizDom.startBtn) aniQuizDom.startBtn.disabled = !isValid;
 }
 
 async function aniQuizStart() {
@@ -377,8 +481,7 @@ async function aniQuizStartInternal() {
             return;
         }
 
-        const songMap = new Map(pool.map(song => [song.video_url, song]));
-        selectedSongs = result.songUrls.map(url => songMap.get(url));
+        selectedSongs = result.songUrls.map(url => aniQuizSongByUrl.get(url));
 
         if (selectedSongs.length !== settings.count || selectedSongs.some(song => !song)) {
             showAlertModal("Server-issued quiz songs couldn't be loaded; please try again", "Quiz");
@@ -387,24 +490,22 @@ async function aniQuizStartInternal() {
 
         quizId = result.quizId;
     } else {
-        const shuffled = [...pool];
-
-        for (let i = shuffled.length - 1; i > 0; i--) {
-            const j                     = Math.floor(Math.random() * (i + 1));
-            [shuffled[i], shuffled[j]]  = [shuffled[j], shuffled[i]];
-        }
-
-        selectedSongs   = [];
+        const shuffled  = pool.slice();
+        const len       = shuffled.length;
         const seenSongs = new Set();
+        selectedSongs   = [];
 
-        for (const song of shuffled) {
+        for (let i = 0; i < len && selectedSongs.length < settings.count; i++) {
+            const j     = i + Math.floor(Math.random() * (len - i));
+            const song  = shuffled[j];
+            shuffled[j] = shuffled[i];
+            shuffled[i] = song;
+
             const sig = [song.romaji, song.english, ...(Array.isArray(song.alts) ? song.alts : [])].filter(Boolean).sort().join("|");
             if (seenSongs.has(sig)) continue;
 
             seenSongs.add       (sig);
             selectedSongs.push  (song);
-
-            if (selectedSongs.length === settings.count) break;
         }
     }
 
@@ -420,10 +521,13 @@ async function aniQuizStartInternal() {
     aniQuizStreak           = 0;
     aniQuizBestStreak       = 0;
     aniQuizChantingCorrect  = 0;
+    aniQuizPreloadedIndex   = -1;
 
-    document.getElementById("quiz-setup")   .classList.add      ("hidden");
-    document.getElementById("quiz-result")  .classList.add      ("hidden");
-    document.getElementById("quiz-active")  .classList.remove   ("hidden");
+    for (let i = 0; i < selectedSongs.length; i++) selectedSongs[i]._startReady = false;
+
+    aniQuizDom.setup?.  classList.add       ("hidden");
+    aniQuizDom.result?. classList.add       ("hidden");
+    aniQuizDom.active?. classList.remove    ("hidden");
 
     aniQuizNext();
 }
@@ -436,30 +540,109 @@ function aniQuizClearTimers() {
     aniQuizAudioTimer   = null;
 }
 
-function aniQuizSetSwipeText(el, text) {
-    el.innerHTML        = "";
-    const span          = document.createElement("span");
-    span.className      = "inline-block whitespace-nowrap";
-    span.textContent    = text;
+function aniQuizClearPreload() {
+    aniQuizPreloadedIndex = -1;
+    if (!aniQuizPreloadAudio) return;
 
-    el.appendChild(span);
+    aniQuizPreloadAudio.onloadedmetadata = null;
 
-    requestAnimationFrame(() => {
+    aniQuizPreloadAudio.pause           ();
+    aniQuizPreloadAudio.removeAttribute ("src");
+    aniQuizPreloadAudio.load            ();
+}
+
+function aniQuizPickRandomStart(duration, total) {
+    const windowNeeded  = total * 2;
+    const maxStart      = Math.max(0, duration - windowNeeded);
+
+    return Math.random() * maxStart;
+}
+
+function aniQuizPreloadNext() {
+    if (!aniQuizRun) return;
+
+    const nextIdx = aniQuizIndex + 1;
+    if (nextIdx >= aniQuizRun.songs.length || aniQuizPreloadedIndex === nextIdx) return;
+
+    aniQuizPreloadedIndex   = nextIdx;
+    const nextSong          = aniQuizRun.songs[nextIdx];
+    const s                 = aniQuizRun.settings;
+    const total             = s.sound + s.extra;
+
+    if (!nextSong._startReady) {
+        nextSong.start_sample   = Number.isFinite(nextSong.songLength) ? aniQuizPickRandomStart(nextSong.songLength, total) : 0;
+        nextSong._startReady    = true;
+    }
+
+    if (!aniQuizPreloadAudio) {
+        aniQuizPreloadAudio         = document.createElement("audio");
+        aniQuizPreloadAudio.preload = "auto";
+        aniQuizPreloadAudio.muted   = true;
+    }
+
+    const pre = aniQuizPreloadAudio;
+
+    pre.onloadedmetadata = () => {
+        if (!Number.isFinite(nextSong.songLength) && Number.isFinite(pre.duration)) nextSong.start_sample = aniQuizPickRandomStart(pre.duration, total);
+
+        const maxStart  = Math.max(0, (pre.duration || Infinity) - total * 2);
+        const target    = Math.min(nextSong.start_sample, maxStart);
+
+        if (target > 0) pre.currentTime = target;
+    };
+
+    pre.src = nextSong.video_url;
+    pre.load();
+}
+
+let aniQuizSwipeQueue = [];
+let aniQuizSwipeRafId = null;
+
+function aniQuizFlushSwipeQueue() {
+    aniQuizSwipeRafId   = null;
+    const batch         = aniQuizSwipeQueue;
+    aniQuizSwipeQueue   = [];
+    const measurements  = new Array(batch.length);
+
+    for (let i = 0; i < batch.length; i++) {
+        const {el, span} = batch[i];
+
+        if (!el.isConnected || !span.isConnected) {
+            measurements[i] = null;
+            continue;
+        }
+
         const style         = getComputedStyle(el);
         const padX          = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
         const innerWidth    = el.getBoundingClientRect().width - padX - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
         const textWidth     = span.getBoundingClientRect().width;
-        const overflow      = Math.ceil(textWidth - innerWidth);
+        measurements[i]     = Math.ceil(textWidth - innerWidth);
+    }
 
-        if (overflow > 2) {
+    for (let i = 0; i < batch.length; i++) {
+        const overflow = measurements[i];
+
+        if (overflow !== null && overflow > 2) {
+            const span = batch[i].span;
             const dist = overflow + 8;
 
-            span.style.setProperty("--quiz-swipe-dist", `-${dist}px`);
-            span.style.setProperty("--quiz-swipe-dur",  `${Math.max(2.8, dist / 75 + 1.4).toFixed(1)}s`);
-
-            span.classList.add("quiz-marquee-track");
+            span.style      .setProperty    ("--quiz-swipe-dist",   `-${dist}px`);
+            span.style      .setProperty    ("--quiz-swipe-dur",    `${Math.max(2.8, dist / 75 + 1.4).toFixed(1)}s`);
+            span.classList  .add            ("quiz-marquee-track");
         }
-    });
+    }
+}
+
+function aniQuizSetSwipeText(el, text) {
+    el.textContent      = "";
+    const span          = document.createElement("span");
+    span.className      = "inline-block whitespace-nowrap";
+    span.textContent    = text;
+
+    el.appendChild          (span);
+    aniQuizSwipeQueue.push  ({el, span});
+
+    if (aniQuizSwipeRafId === null) aniQuizSwipeRafId = requestAnimationFrame(aniQuizFlushSwipeQueue);
 }
 
 function aniQuizNext() {
@@ -473,24 +656,27 @@ function aniQuizNext() {
     aniQuizSelectedMcBtn    = null;
 
     const s     = aniQuizRun.settings;
-    const audio = document.getElementById("quiz-audio");
+    const audio = aniQuizDom.audio;
     const total = s.sound + s.extra;
 
     aniQuizUpdateTimerBars(s, 0, total);
 
-    document.getElementById("quiz-progress")    .textContent = `${aniQuizIndex + 1}/${s.count}`;
-    document.getElementById("quiz-score")       .textContent = aniQuizCorrect;
-    document.getElementById("quiz-streak")      .textContent = aniQuizStreak;
-    document.getElementById("quiz-best")        .textContent = aniQuizBestStreak;
-    document.getElementById("quiz-suggestions") .innerHTML   = "";
+    aniQuizDom.progress.textContent     = `${aniQuizIndex + 1}/${s.count}`;
+    aniQuizDom.score.textContent        = aniQuizCorrect;
+    aniQuizDom.streak.textContent       = aniQuizStreak;
+    aniQuizDom.best.textContent         = aniQuizBestStreak;
+    aniQuizDom.suggestions.textContent  = "";
 
     aniQuizFilteredNames    = [];
     aniQuizSuggestionIndex  = -1;
+    aniQuizRenderedSugCount = 0;
+    aniQuizLastQuery        = "";
+    aniQuizLastMatchedItems = null;
 
-    document.getElementById("quiz-suggestions").classList.add("hidden");
+    aniQuizDom.suggestions.classList.add("hidden");
 
-    const answerInput   = document.getElementById("quiz-answer");
-    const answerReveal  = document.getElementById("quiz-answer-reveal");
+    const answerInput   = aniQuizDom.answerInput;
+    const answerReveal  = aniQuizDom.answerReveal;
     answerInput.value   = "";
 
     answerInput.removeAttribute("title");
@@ -499,15 +685,15 @@ function aniQuizNext() {
     answerInput.className   = "w-full h-10 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-sm font-bold";
 
     answerReveal.classList.add("hidden");
-    answerReveal.innerHTML = "";
+    answerReveal.textContent = "";
 
     const isMc = s.mode === "mc";
 
-    document.getElementById("quiz-entry-wrap")  .classList.toggle("hidden", isMc);
-    document.getElementById("quiz-mc-wrap")     .classList.toggle("hidden", !isMc);
+    aniQuizDom.entryWrap.classList.toggle("hidden", isMc);
+    aniQuizDom.mcWrap.classList.toggle("hidden", !isMc);
 
-    const skipBtn   = document.getElementById("quiz-skip");
-    const endBtn    = document.getElementById("quiz-end");
+    const skipBtn   = aniQuizDom.skipBtn;
+    const endBtn    = aniQuizDom.endBtn;
 
     skipBtn.textContent = "Skip";
 
@@ -519,32 +705,29 @@ function aniQuizNext() {
         ? "h-10 sm:h-auto px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold transition flex items-center justify-center"
         : "h-10 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold transition";
 
-    audio.loop          = false;
-    audio.muted         = false;
-    audio.src           = aniQuizCurrent.video_url;
-    audio.currentTime   = 0;
-    audio.volume        = .35;
+    audio.onloadedmetadata  = null;
+    audio.loop              = false;
+    audio.muted             = false;
+    audio.src               = aniQuizCurrent.video_url;
+    audio.currentTime       = 0;
+    audio.volume            = .35;
 
     audio.removeAttribute("controls");
 
-    const pickRandomStart = (duration) => {
-        const windowNeeded  = total * 2;
-        const maxStart      = Math.max(0, duration - windowNeeded);
+    if (!aniQuizCurrent._startReady) {
+        aniQuizCurrent.start_sample = Number.isFinite(aniQuizCurrent.songLength) ? aniQuizPickRandomStart(aniQuizCurrent.songLength, total) : 0;
+        aniQuizCurrent._startReady  = true;
+    }
 
-        return Math.random() * maxStart;
-    };
+    const currentSong = aniQuizCurrent;
 
-    aniQuizCurrent.start_sample = Number.isFinite(aniQuizCurrent.songLength)
-        ? pickRandomStart(aniQuizCurrent.songLength)
-        : 0;
+    audio.onloadedmetadata = () => {
+        if (aniQuizCurrent !== currentSong)                                                 return;
+        if (!Number.isFinite(currentSong.songLength) && Number.isFinite(audio.duration))    currentSong.start_sample = aniQuizPickRandomStart(audio.duration, total);
 
-    audio.addEventListener("loadedmetadata", () => {
-        if (!Number.isFinite(aniQuizCurrent.songLength) && Number.isFinite(audio.duration)) {
-            aniQuizCurrent.start_sample = pickRandomStart(audio.duration);
-        }
         const maxStart      = Math.max(0, (audio.duration || Infinity) - total * 2);
-        audio.currentTime   = Math.min(aniQuizCurrent.start_sample, maxStart);
-    }, {once: true});
+        audio.currentTime   = Math.min(currentSong.start_sample, maxStart);
+    };
 
     audio.play().catch(() => {
         const unlockPlay = () => {if (!aniQuizAnswered && !aniQuizAudioPlaying && aniQuizRun) audio.play().catch(() => {})};
@@ -554,37 +737,78 @@ function aniQuizNext() {
     });
 
     if (isMc)   aniQuizMakeChoices();
-    else        document.getElementById("quiz-answer").focus();
+    else        answerInput.focus();
 }
 
-let aniQuizMcEntries = [];
+const aniQuizMcTouched  = [];
+let aniQuizMcEntries    = null;
+let aniQuizMcInvJp      = null;
+let aniQuizMcInvEn      = null;
+let aniQuizMcCounts     = null;
+
+function aniQuizResetMcIndex() {
+    aniQuizMcEntries        = null;
+    aniQuizMcInvJp          = null;
+    aniQuizMcInvEn          = null;
+    aniQuizMcCounts         = null;
+    aniQuizMcTouched.length = 0;
+}
 
 function aniQuizMakeBigrams(str) {
     const clean = String(str || "").toLowerCase().replace(/\s+/g, "");
-    const set   = new Set();
 
-    for (let i = 0; i < clean.length - 1; i++) set.add(clean.slice(i, i + 2));
-    return set;
+    const len = clean.length - 1;
+    if (len <= 0) return new Uint32Array(0);
+
+    const seen = new Set();
+    for (let i = 0; i < len; i++) seen.add((clean.charCodeAt(i) << 16) | clean.charCodeAt(i + 1));
+
+    const arr = new Uint32Array(seen.size);
+
+    let k = 0;
+    for (const v of seen) arr[k++] = v;
+
+    arr.sort();
+    return arr;
 }
 
-function aniQuizBigramSim(setA, setB, strA, strB) {
-    if (strA === strB)              return 1;
-    if (!setA.size || !setB.size)   return 0;
+function aniQuizBigramSim(arrA, arrB, strA, strB) {
+    if (strA === strB) return 1;
 
-    let common = 0;
-    const [smaller, larger] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
-    for (const g of smaller) if (larger.has(g)) common++;
+    const lenA = arrA.length;
+    const lenB = arrB.length;
 
-    return (2 * common) / (setA.size + setB.size);
+    if (!lenA || !lenB) return 0;
+
+    let i       = 0;
+    let j       = 0;
+    let common  = 0;
+
+    while (i < lenA && j < lenB) {
+        const a = arrA[i];
+        const b = arrB[j];
+
+        if (a === b) {
+            common++;
+            i++;
+            j++;
+        } else if (a < b) i++;
+        else j++;
+    }
+
+    return (2 * common) / (lenA + lenB);
 }
 
-function aniQuizBuildMcIndex() {
+function aniQuizEnsureMcBase() {
+    if (aniQuizMcEntries) return;
+
     const seen = new Set();
     const list = [];
 
-    for (const s of aniQuizSongs) {
-        const jp        = s.romaji || s.english || "";
-        const en        = s.english || s.romaji || "";
+    for (let i = 0; i < aniQuizSongs.length; i++) {
+        const s         = aniQuizSongs[i];
+        const jp        = s.romaji  || s.english    || "";
+        const en        = s.english || s.romaji     || "";
         const normJp    = aniQuizNorm(jp);
         const normEn    = aniQuizNorm(en);
         const key       = `${normJp}|${normEn}`;
@@ -594,13 +818,48 @@ function aniQuizBuildMcIndex() {
 
         list.push({
             jp, en, normJp, normEn,
-            allNorms    : aniQuizAccepted       (s),
-            gramsJp     : aniQuizMakeBigrams    (jp),
-            gramsEn     : aniQuizMakeBigrams    (en)
+            allNorms    : aniQuizAccepted(s),
+            gramsJp     : null,
+            gramsEn     : null
         });
     }
 
-    aniQuizMcEntries = list;
+    aniQuizMcEntries    = list;
+    aniQuizMcCounts     = new Uint16Array(list.length);
+}
+
+function aniQuizEnsureMcLangIndex(useJp) {
+    aniQuizEnsureMcBase();
+
+    if (useJp   && aniQuizMcInvJp) return aniQuizMcInvJp;
+    if (!useJp  && aniQuizMcInvEn) return aniQuizMcInvEn;
+
+    const inv = new Map();
+
+    for (let i = 0; i < aniQuizMcEntries.length; i++) {
+        const entry = aniQuizMcEntries[i];
+        const grams = aniQuizMakeBigrams(useJp ? entry.jp : entry.en);
+
+        if (useJp)  entry.gramsJp = grams;
+        else        entry.gramsEn = grams;
+
+        for (let j = 0; j < grams.length; j++) {
+            const g     = grams[j];
+            let bucket  = inv.get(g);
+
+            if (!bucket) {
+                bucket = [];
+                inv.set(g, bucket);
+            }
+
+            bucket.push(i);
+        }
+    }
+
+    if (useJp)  aniQuizMcInvJp = inv;
+    else        aniQuizMcInvEn = inv;
+
+    return inv;
 }
 
 function aniQuizChoiceLabel(choice) {
@@ -615,26 +874,66 @@ function aniQuizRefreshMcLanguage() {document.querySelectorAll("#quiz-mc-wrap bu
 
 function aniQuizMakeChoices() {
     const useJp             = (typeof titleLang !== "undefined" ? titleLang : "JP") === "JP";
+    const inv               = aniQuizEnsureMcLangIndex(useJp);
     const correctJp         = aniQuizCurrent.romaji || aniQuizCurrent.english || "";
     const correctEn         = aniQuizCurrent.english || aniQuizCurrent.romaji || "";
     const correctChoice     = {jp: correctJp, en: correctEn, isCorrect: true};
     const correctDisplay    = useJp ? correctJp : correctEn;
     const correctGrams      = aniQuizMakeBigrams(correctDisplay);
+    const correctGramLen    = correctGrams.length;
     const acceptedSet       = new Set(aniQuizAccepted(aniQuizCurrent));
-    const seenDisplay       = new Set();
-    const candidates        = [];
+    const counts            = aniQuizMcCounts;
+    const touched           = aniQuizMcTouched;
+    touched.length          = 0;
 
-    for (const entry of aniQuizMcEntries) {
-        if (entry.allNorms.some(n => acceptedSet.has(n))) continue;
+    for (let i = 0; i < correctGramLen; i++) {
+        const bucket = inv.get(correctGrams[i]);
+        if (!bucket) continue;
 
-        const normDisp = useJp ? entry.normJp : entry.normEn;
-        if (!normDisp || seenDisplay.has(normDisp)) continue;
+        for (let j = 0; j < bucket.length; j++) {
+            const idx = bucket[j];
+            if (counts[idx] === 0) touched.push(idx);
+            counts[idx]++;
+        }
+    }
+
+    const seenDisplay   = new Set();
+    const candidates    = [];
+
+    for (let i = 0; i < touched.length; i++) {
+        const idx       = touched[i];
+        const common    = counts[idx];
+        counts[idx]     = 0;
+        const entry     = aniQuizMcEntries[idx];
+        const normDisp  = useJp ? entry.normJp : entry.normEn;
+
+        if (!normDisp || seenDisplay.has(normDisp))         continue;
+        if (entry.allNorms.some(n => acceptedSet.has(n)))   continue;
+
         seenDisplay.add(normDisp);
 
-        const disp  = useJp ? entry.jp      : entry.en;
-        const grams = useJp ? entry.gramsJp : entry.gramsEn;
+        const disp  = useJp                     ? entry.jp      : entry.en;
+        const grams = useJp                     ? entry.gramsJp : entry.gramsEn;
+        const score = disp === correctDisplay   ? 1             : (2 * common) / (correctGramLen + grams.length);
 
-        candidates.push({jp: entry.jp, en: entry.en, grams, disp, isCorrect: false, score: aniQuizBigramSim(correctGrams, grams, correctDisplay, disp)});
+        candidates.push({jp: entry.jp, en: entry.en, grams, disp, isCorrect: false, score});
+    }
+
+    if (candidates.length < 50) {
+        for (let i = 0; i < aniQuizMcEntries.length && candidates.length < 50; i++) {
+            const entry     = aniQuizMcEntries[i];
+            const normDisp  = useJp ? entry.normJp : entry.normEn;
+
+            if (!normDisp || seenDisplay.has(normDisp))         continue;
+            if (entry.allNorms.some(n => acceptedSet.has(n)))   continue;
+
+            seenDisplay.add(normDisp);
+
+            const disp  = useJp ? entry.jp      : entry.en;
+            const grams = useJp ? entry.gramsJp : entry.gramsEn;
+
+            candidates.push({jp: entry.jp, en: entry.en, grams, disp, isCorrect: false, score: 0});
+        }
     }
 
     candidates.sort((a, b) => b.score - a.score);
@@ -651,9 +950,11 @@ function aniQuizMakeChoices() {
             let bestScore   = -Infinity;
 
             for (let i = 0; i < pool.length; i++) {
-                const cand              = pool[i];
-                const avgSimToChosen    = opts.reduce((sum, chosen) => sum + aniQuizBigramSim(cand.grams, chosen.grams, cand.disp, chosen.disp), 0) / opts.length;
-                const combinedScore     = cand.score + clusterWeight * avgSimToChosen;
+                const cand  = pool[i];
+                let simSum  = 0;
+
+                for (let k = 0; k < opts.length; k++) simSum += aniQuizBigramSim(cand.grams, opts[k].grams, cand.disp, opts[k].disp);
+                const combinedScore = cand.score + clusterWeight * (simSum / opts.length);
 
                 if (combinedScore > bestScore) {
                     bestScore = combinedScore;
@@ -672,11 +973,14 @@ function aniQuizMakeChoices() {
         [opts[i], opts[j]] = [opts[j], opts[i]];
     }
 
-    const wrap      = document.getElementById("quiz-mc-wrap");
-    wrap.innerHTML  = "";
+    const wrap          = aniQuizDom.mcWrap;
+    wrap.textContent    = "";
+    const frag          = document.createDocumentFragment();
 
-    opts.forEach(opt => {
-        const b             = document.createElement("button");
+    for (let i = 0; i < opts.length; i++) {
+        const opt   = opts[i];
+        const b     = document.createElement("button");
+
         b.type              = "button";
         b.dataset.jp        = opt.jp;
         b.dataset.en        = opt.en;
@@ -687,13 +991,15 @@ function aniQuizMakeChoices() {
 
         b.addEventListener("click", () => {
             aniQuizSelectedMcBtn    = b;
-            const useJp             = (typeof titleLang !== "undefined" ? titleLang : "JP") === "JP";
+            const curUseJp          = (typeof titleLang !== "undefined" ? titleLang : "JP") === "JP";
 
-           aniQuizResolve(opt.isCorrect, useJp ? (opt.jp || opt.en) : (opt.en || opt.jp));
+            aniQuizResolve(opt.isCorrect, curUseJp ? (opt.jp || opt.en) : (opt.en || opt.jp));
         });
 
-        wrap.appendChild(b);
-    });
+        frag.appendChild(b);
+    }
+
+    wrap.appendChild(frag);
 }
 
 
@@ -710,56 +1016,64 @@ function aniQuizResolve(correct, submittedAnswer = null) {
         aniQuizStreak++;
 
         aniQuizBestStreak = Math.max(aniQuizBestStreak, aniQuizStreak);
-        if (["yes", "true", "1"].includes(String(aniQuizCurrent?.chanting ?? "no").toLowerCase())) aniQuizChantingCorrect++;
+        if (aniQuizCurrent?.isChanting) aniQuizChantingCorrect++;
     } else aniQuizStreak = 0;
 
     aniQuizRun.answers.push({song: aniQuizCurrent, correct, submittedAnswer: submittedAnswer == null ? null : String(submittedAnswer)});
 
-    document.getElementById("quiz-score")   .textContent = aniQuizCorrect;
-    document.getElementById("quiz-streak")  .textContent = aniQuizStreak;
-    document.getElementById("quiz-best")    .textContent = aniQuizBestStreak;
+    aniQuizDom.score    .textContent = aniQuizCorrect;
+    aniQuizDom.streak   .textContent = aniQuizStreak;
+    aniQuizDom.best     .textContent = aniQuizBestStreak;
 
-    aniQuizRenderMissions();
+    aniQuizRenderMissions   ();
+    aniQuizPreloadNext      ();
 
     const title             = aniQuizTitle(aniQuizCurrent);
     const type              = String(aniQuizCurrent.type || "").toUpperCase();
     const typeMatch         = type.match(/(OPENING|ENDING|INSERT)\s*(\d*)/i);
     const shortType         = (typeMatch ? ({ OPENING: "OP", ENDING: "ED", INSERT: "IN" }[typeMatch[1].toUpperCase()] || typeMatch[1]) : type).toUpperCase() + (typeMatch && typeMatch[2] ? typeMatch[2] : "");
     const fullMeta          = `${title} (${shortType}): ${aniQuizCurrent.song || ""} by ${aniQuizCurrent.artist_raw || ""}`;
-    const answerInput       = document.getElementById("quiz-answer");
-    const answerReveal      = document.getElementById("quiz-answer-reveal");
+    const answerInput       = aniQuizDom.answerInput;
+    const answerReveal      = aniQuizDom.answerReveal;
     answerInput.disabled    = true;
 
     answerInput.classList.add("hidden");
     answerReveal.className  = `w-full h-10 rounded-lg border px-3 text-sm font-bold flex items-center overflow-hidden ${correct ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300' : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'}`;
 
     aniQuizSetSwipeText(answerReveal, fullMeta);
-    document.getElementById("quiz-suggestions").innerHTML = "";
+    aniQuizDom.suggestions.textContent = "";
 
     aniQuizFilteredNames    = [];
     aniQuizSuggestionIndex  = -1;
+    aniQuizRenderedSugCount = 0;
+    aniQuizLastQuery        = "";
+    aniQuizLastMatchedItems = null;
 
-    document.getElementById("quiz-suggestions").classList.add("hidden");
+    aniQuizDom.suggestions.classList.add("hidden");
+    const mcButtons = aniQuizDom.mcWrap.children;
 
-    document.querySelectorAll("#quiz-mc-wrap button").forEach(b => {
-        b.disabled          = true;
+    for (let i = 0; i < mcButtons.length; i++) {
+        const b     = mcButtons[i];
+        b.disabled  = true;
+
         const isRightOption = b.dataset.correct === "1";
         const isChosenWrong = !correct && b === aniQuizSelectedMcBtn;
 
         if      (isRightOption) b.className = "min-w-0 rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 p-3 text-sm font-bold text-left overflow-hidden transition";
         else if (isChosenWrong) b.className = "min-w-0 rounded-lg border border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 p-3 text-sm font-bold text-left overflow-hidden transition";
         else                    b.className = "min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 opacity-50 p-3 text-sm font-semibold text-left overflow-hidden transition";
-    });
+    }
 
-    document.getElementById("quiz-skip").textContent = "Skip";
-    document.getElementById("quiz-skip").classList.remove("hidden");
+    aniQuizDom.skipBtn.textContent = "Skip";
+    aniQuizDom.skipBtn.classList.remove("hidden");
 
     const s         = aniQuizRun.settings;
     const total     = s.sound + s.extra;
-    const audio     = document.getElementById("quiz-audio");
+    const audio     = aniQuizDom.audio;
     const baseStart = aniQuizCurrent.start_sample || 0;
-    audio.loop      = false;
-    audio.muted     = false;
+
+    audio.loop  = false;
+    audio.muted = false;
 
     if (audio.readyState < 1 || audio.currentTime < baseStart)  audio.currentTime = Number.isFinite(audio.duration) ? Math.min(baseStart, Math.max(0, audio.duration - total)) : baseStart;
     if (audio.paused)                                           audio.play().catch(() => {});
@@ -785,7 +1099,7 @@ function aniQuizAdvanceReveal() {
     if (!aniQuizRevealing) return;
 
     aniQuizClearTimers();
-    document.getElementById("quiz-audio").pause();
+    aniQuizDom.audio.pause();
 
     aniQuizIndex++;
     aniQuizNext();
@@ -793,12 +1107,13 @@ function aniQuizAdvanceReveal() {
 
 
 async function aniQuizFinish() {
-    aniQuizClearTimers();
+    aniQuizClearTimers  ();
+    aniQuizClearPreload ();
 
-    document.getElementById("quiz-active")  .classList.add      ("hidden");
-    document.getElementById("quiz-setup")   .classList.remove   ("hidden");
+    aniQuizDom.active?. classList.add       ("hidden");
+    aniQuizDom.setup?.  classList.remove    ("hidden");
 
-    const startBtn = document.getElementById("quiz-start");
+    const startBtn = aniQuizDom.startBtn;
 
     if (startBtn) {
         startBtn.textContent = "Start";
@@ -808,7 +1123,7 @@ async function aniQuizFinish() {
     let reward          = 0;
     let missionState    = null;
 
-    if (typeof currentUser !== "undefined" && currentUser) {    
+    if (typeof currentUser !== "undefined" && currentUser) {
         const result = await sendGachaAction({
             action  : "QUIZ_COMPLETE",
             quizId  : aniQuizRun.id,
@@ -832,10 +1147,13 @@ async function aniQuizFinish() {
 }
 
 function aniQuizAbortToHome() {
-    aniQuizClearTimers();
-    const audio = document.getElementById("quiz-audio");
+    aniQuizClearTimers  ();
+    aniQuizClearPreload ();
+
+    const audio = aniQuizDom.audio;
 
     if (audio) {
+        audio.onloadedmetadata  = null;
         audio.pause             ();
         audio.removeAttribute   ("src");
         audio.load              ();
@@ -854,13 +1172,17 @@ function aniQuizAbortToHome() {
     aniQuizSelectedMcBtn    = null;
     aniQuizFilteredNames    = [];
     aniQuizSuggestionIndex  = -1;
+    aniQuizRenderedSugCount = 0;
+    aniQuizLastQuery        = "";
+    aniQuizLastMatchedItems = null;
 
-    document.getElementById("quiz-end-modal")?. classList.add       ("hidden");
-    document.getElementById("quiz-active")?.    classList.add       ("hidden");
-    document.getElementById("quiz-result")?.    classList.add       ("hidden");
-    document.getElementById("quiz-setup")?.     classList.remove    ("hidden");
+    document.getElementById("quiz-end-modal")?.classList.add("hidden");
 
-    const startBtn = document.getElementById("quiz-start");
+    aniQuizDom.active?. classList.add       ("hidden");
+    aniQuizDom.result?. classList.add       ("hidden");
+    aniQuizDom.setup?.  classList.remove    ("hidden");
+
+    const startBtn = aniQuizDom.startBtn;
 
     if (startBtn) {
         startBtn.textContent = "Start";
@@ -871,12 +1193,17 @@ function aniQuizAbortToHome() {
     if (quizPage && !quizPage.classList.contains("hidden") && typeof switchHeaderPage === "function") switchHeaderPage("HOME");
 }
 
-let aniQuizSyncingMissions = false;
+let aniQuizSyncingMissions  = false;
+let aniQuizMissionStatusEls = null;
+
+const ANI_QUIZ_MISSION_BASE_CLS = "shrink-0 self-stretch min-w-[4.75rem] flex items-center justify-center px-2.5 py-1 rounded text-sm leading-none font-bold ";
+const ANI_QUIZ_MISSION_DONE_CLS = ANI_QUIZ_MISSION_BASE_CLS + "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300";
+const ANI_QUIZ_MISSION_PEND_CLS = ANI_QUIZ_MISSION_BASE_CLS + "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
 
 function aniQuizGetLiveProgress() {
     const d             = aniQuizDaily || {};
     const base          = d.progress || {};
-    const inRun         = Boolean(aniQuizRun && !document.getElementById("quiz-active").classList.contains("hidden"));
+    const inRun         = Boolean(aniQuizRun && !aniQuizDom.active.classList.contains("hidden"));
     const synced        = (inRun && d.activeQuizProgress?.[aniQuizRun.id]) || {songsPlayed: 0, correct: 0, chantingCorrect: 0};
     const runCompleted  = inRun && aniQuizRun.answers.length === aniQuizRun.songs.length;
     const s             = aniQuizRun?.settings;
@@ -895,40 +1222,56 @@ function aniQuizGetLiveProgress() {
 }
 
 function aniQuizRenderMissions() {
-    const wrap = document.getElementById("quiz-missions");
+    const wrap = aniQuizDom.missionsWrap;
     if (!wrap) return;
 
     const d             = aniQuizDaily || {};
+    const claimedSet    = new Set(d.claimedMissions || []);
     const liveProgress  = aniQuizGetLiveProgress();
 
-    wrap.innerHTML = "";
+    if (!aniQuizMissionStatusEls || !wrap.childElementCount) {
+        wrap.textContent        = "";
+        aniQuizMissionStatusEls = new Array(ANI_QUIZ_MISSIONS.length);
+        const frag              = document.createDocumentFragment();
 
-    ANI_QUIZ_MISSIONS.forEach(m => {
-        const done          = Boolean(d.claimedMissions?.includes(m.id)) || m.test(liveProgress);
-        const card          = document.createElement("div");
-        card.className      = "rounded-lg border border-slate-200 dark:border-slate-700 p-2 flex items-center justify-between gap-2";
-        const label         = document.createElement("div");
-        label.className     = "mr-3 flex flex-col justify-center gap-0.5";
-        label.innerHTML     = `<div class="font-semibold leading-tight">${m.name}</div><div class="text-slate-900 dark:text-slate-100 font-semibold leading-tight flex items-center gap-1"><span class="leading-none">★</span><span>${m.reward}</span></div>`;
-        const status        = document.createElement("span");
-        status.className    = "shrink-0 self-stretch min-w-[4.75rem] flex items-center justify-center px-2.5 py-1 rounded text-sm leading-none font-bold " + (done ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300");
-        status.textContent  = done ? "Done" : (m.progress ? m.progress(liveProgress) : "Pending");
+        for (let i = 0; i < ANI_QUIZ_MISSIONS.length; i++) {
+            const m         = ANI_QUIZ_MISSIONS[i];
+            const card      = document.createElement("div");
+            card.className  = "rounded-lg border border-slate-200 dark:border-slate-700 p-2 flex items-center justify-between gap-2";
+            const label     = document.createElement("div");
+            label.className = "mr-3 flex flex-col justify-center gap-0.5";
+            label.innerHTML = `<div class="font-semibold leading-tight">${m.name}</div><div class="text-slate-900 dark:text-slate-100 font-semibold leading-tight flex items-center gap-1"><span class="leading-none">★</span><span>${m.reward}</span></div>`;
+            const status    = document.createElement("span");
 
-        card.append(label, status);
-        wrap.append(card);
-    });
+            card.append         (label, status);
+            frag.appendChild    (card);
+
+            aniQuizMissionStatusEls[i] = status;
+        }
+
+        wrap.appendChild(frag);
+    }
 
     let liveMissionEarned = d.missionEarned || 0;
 
-    ANI_QUIZ_MISSIONS.forEach(m => {
-        if (!d.claimedMissions?.includes(m.id) && m.test(liveProgress) && liveMissionEarned + m.reward <= 120) {
-            liveMissionEarned += m.reward;
-        }
-    });
+    for (let i = 0; i < ANI_QUIZ_MISSIONS.length; i++) {
+        const m         = ANI_QUIZ_MISSIONS[i];
+        const claimed   = claimedSet.has(m.id);
+        const passed    = m.test(liveProgress);
+        const done      = claimed || passed;
+        const status    = aniQuizMissionStatusEls[i];
+        const nextCls   = done ? ANI_QUIZ_MISSION_DONE_CLS : ANI_QUIZ_MISSION_PEND_CLS;
+        const nextTxt   = done ? "Done" : (m.progress ? m.progress(liveProgress) : "Pending");
+
+        if (status.className    !== nextCls)                            status.className    =   nextCls;
+        if (status.textContent  !== nextTxt)                            status.textContent  =   nextTxt;
+        if (!claimed && passed && liveMissionEarned + m.reward <= 120)  liveMissionEarned   +=  m.reward;
+    }
 
     const quizEarned = d.quizEarned || 0;
-    document.getElementById("quiz-earned").textContent          = `${quizEarned}/120`;
-    document.getElementById("quiz-mission-earned").textContent  = `${liveMissionEarned}/120`;
+
+    if (aniQuizDom.quizEarned)      aniQuizDom.quizEarned       .textContent = `${quizEarned}/120`;
+    if (aniQuizDom.missionEarned)   aniQuizDom.missionEarned    .textContent = `${liveMissionEarned}/120`;
 }
 
 document.addEventListener("keydown", e => {if (e.key === "Enter" && aniQuizRevealing && document.activeElement?.id !== "quiz-answer") {
@@ -936,11 +1279,12 @@ document.addEventListener("keydown", e => {if (e.key === "Enter" && aniQuizRevea
     aniQuizAdvanceReveal    ();
 }});
 
-const quizAudio = document.getElementById("quiz-audio");
+const quizAudio = aniQuizDom.audio;
 
 if (quizAudio) {
     quizAudio.addEventListener("playing", () => {
         aniQuizAudioPlaying = true;
+        aniQuizPreloadNext();
 
         if (aniQuizTimer === null && aniQuizRun && !aniQuizAnswered) {
             const s     = aniQuizRun.settings;
@@ -952,7 +1296,7 @@ if (quizAudio) {
             const tick = (now) => {
                 const elapsed = (now - start) / 1000;
                 aniQuizUpdateTimerBars(s, elapsed, total);
-                if (elapsed >= s.sound) quizAudio.muted = true;
+                if (!quizAudio.muted && elapsed >= s.sound) quizAudio.muted = true;
 
                 if (elapsed >= total)   {
                     aniQuizTimer = null;
@@ -969,31 +1313,31 @@ if (quizAudio) {
 }
 
 document.querySelectorAll("#quiz-setup-form select, #quiz-setup-form input").forEach(el => {el.addEventListener("change", () => {if (typeof aniQuizUpdateSettingsPreview === "function") aniQuizUpdateSettingsPreview()})});
-document.getElementById("quiz-start").addEventListener("click", aniQuizStart);
+aniQuizDom.startBtn.addEventListener("click", aniQuizStart);
 
-document.getElementById("quiz-submit").addEventListener("click", () => {
-    const answer    = document.getElementById("quiz-answer").value;
+aniQuizDom.submitBtn.addEventListener("click", () => {
+    const answer    = aniQuizDom.answerInput.value;
     const correct   = aniQuizAccepted(aniQuizCurrent).includes(aniQuizNorm(answer));
 
     aniQuizResolve(correct, answer);
 });
 
-document.getElementById("quiz-answer").addEventListener("keydown", e => {if (e.key === "Enter") {
+aniQuizDom.answerInput.addEventListener("keydown", e => {if (e.key === "Enter") {
     e.preventDefault();
     if (aniQuizRevealing) { aniQuizAdvanceReveal(); return; }
 
-    const suggestions   = document.getElementById("quiz-suggestions");
-    const choices       = [...suggestions.querySelectorAll("button")];
+    const suggestions   = aniQuizDom.suggestions;
+    const chosen        = !suggestions.classList.contains("hidden") && aniQuizSuggestionIndex >= 0 ? suggestions.children[aniQuizSuggestionIndex] : null;
 
-    if (!suggestions.classList.contains("hidden") && aniQuizSuggestionIndex >= 0 && choices[aniQuizSuggestionIndex]) {
-        choices[aniQuizSuggestionIndex].click();
+    if (chosen) {
+        chosen.click();
         return;
     }
 
-    document.getElementById("quiz-submit").click();
+    aniQuizDom.submitBtn.click();
 }});
 
-document.getElementById("quiz-skip").addEventListener("click", () => {
+aniQuizDom.skipBtn.addEventListener("click", () => {
     if (aniQuizRevealing)   aniQuizAdvanceReveal    ();
     else                    aniQuizResolve          (false);
 });
@@ -1006,7 +1350,7 @@ const closeQuizEndModal = () => {
     quizEndModal?.classList.add("hidden");
 };
 
-document.getElementById("quiz-end").addEventListener("click", () => {
+aniQuizDom.endBtn.addEventListener("click", () => {
     aniQuizEndToHome = false;
     quizEndModal?.classList.remove("hidden");
     document.getElementById("quiz-end-confirm")?.focus();
@@ -1021,54 +1365,62 @@ document.getElementById("quiz-end-confirm")?.addEventListener("click", () => {
     closeQuizEndModal   ();
     aniQuizClearTimers  ();
 
-    document.getElementById("quiz-audio").pause();
+    aniQuizDom.audio.pause();
     aniQuizIndex = aniQuizRun.songs.length;
 
     aniQuizFinish();
     if (goHome && pageNavBtn) pageNavBtn.click();
 });
 
-function aniQuizRankMatches(names, normQuery) {
-    const matches = [];
+function aniQuizRankMatches(normQuery) {
+    aniQuizEnsureNamesSorted();
 
-    for (let i = 0; i < names.length; i++) {
-        const {title, norm} = names[i];
-        if (!norm.includes(normQuery)) continue;
+    const source    = (aniQuizLastQuery && aniQuizLastMatchedItems && normQuery.startsWith(aniQuizLastQuery)) ? aniQuizLastMatchedItems : aniQuizNames;
+    const matched   = [];
+    const exact     = [];
+    const prefix    = [];
+    const substr    = [];
+    const qLen      = normQuery.length;
 
-        const matchTier = norm === normQuery ? 0 : norm.startsWith(normQuery) ? 1 : 2;
-        matches.push({title, norm, matchTier});
+    for (let i = 0; i < source.length; i++) {
+        const item = source[i];
+
+        const idx = item.norm.indexOf(normQuery);
+        if (idx === -1) continue;
+
+        matched.push(item);
+
+        if (idx === 0) {
+            if (item.norm.length === qLen)  exact   .push(item.title);
+            else                            prefix  .push(item.title);
+        } else                              substr  .push(item.title);
     }
 
-    matches.sort((a, b) => a.matchTier - b.matchTier || a.norm.length - b.norm.length || a.title.localeCompare(b.title));
-    return matches.map(item => item.title);
+    aniQuizLastQuery        = normQuery;
+    aniQuizLastMatchedItems = matched;
+
+    return exact.concat(prefix, substr);
 }
 
+const ANI_QUIZ_SUG_BATCH_SIZE   = 50;
+const ANI_QUIZ_SUG_BASE_CLS     = "block w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-slate-800 truncate";
 let aniQuizSuggestionIndex      = -1;
 let aniQuizFilteredNames        = [];
 let aniQuizRenderedSugCount     = 0;
-const ANI_QUIZ_SUG_BATCH_SIZE   = 50;
 
-function aniQuizAppendSuggestionBatch(wrap, inputEl, targetCount) {
+function aniQuizAppendSuggestionBatch(wrap, targetCount) {
     const end = Math.min(aniQuizFilteredNames.length, targetCount);
     if (aniQuizRenderedSugCount >= end) return;
 
     const frag = document.createDocumentFragment();
 
     for (let i = aniQuizRenderedSugCount; i < end; i++) {
-        const v         = aniQuizFilteredNames[i];
-        const b         = document.createElement("button");
+        const v = aniQuizFilteredNames[i];
+        const b = document.createElement("button");
+
         b.type          = "button";
-        b.className     = `block w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-slate-800 truncate ${i === aniQuizSuggestionIndex ? "bg-indigo-100 dark:bg-slate-800" : ""}`;
+        b.className     = i === aniQuizSuggestionIndex ? `${ANI_QUIZ_SUG_BASE_CLS} bg-indigo-100 dark:bg-slate-800` : ANI_QUIZ_SUG_BASE_CLS;
         b.textContent   = v;
-
-        b.addEventListener("click", () => {
-            inputEl.value           = v;
-            aniQuizFilteredNames    = [];
-            aniQuizSuggestionIndex  = -1;
-            aniQuizRenderedSugCount = 0;
-
-            wrap.classList.add("hidden");
-        });
 
         frag.appendChild(b);
     }
@@ -1077,8 +1429,8 @@ function aniQuizAppendSuggestionBatch(wrap, inputEl, targetCount) {
     aniQuizRenderedSugCount = end;
 }
 
-function aniQuizRenderSuggestions(wrap, inputEl) {
-    wrap.innerHTML          = "";
+function aniQuizRenderSuggestions(wrap) {
+    wrap.textContent        = "";
     wrap.scrollTop          = 0;
     aniQuizRenderedSugCount = 0;
 
@@ -1087,24 +1439,34 @@ function aniQuizRenderSuggestions(wrap, inputEl) {
         return;
     }
 
-    aniQuizAppendSuggestionBatch(wrap, inputEl, ANI_QUIZ_SUG_BATCH_SIZE);
+    aniQuizAppendSuggestionBatch(wrap, ANI_QUIZ_SUG_BATCH_SIZE);
     wrap.classList.remove("hidden");
 
     wrap.style.maxHeight = "10rem";
     wrap.style.overflowY = "auto";
 }
 
-document.getElementById("quiz-suggestions")?.addEventListener("scroll", (e) => {
+aniQuizDom.suggestions?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn || !aniQuizDom.suggestions.contains(btn)) return;
+
+    aniQuizDom.answerInput.value    = btn.textContent;
+    aniQuizFilteredNames            = [];
+    aniQuizSuggestionIndex          = -1;
+    aniQuizRenderedSugCount         = 0;
+    aniQuizLastQuery                = "";
+    aniQuizLastMatchedItems         = null;
+
+    aniQuizDom.suggestions.classList.add("hidden");
+});
+
+aniQuizDom.suggestions?.addEventListener("scroll", (e) => {
     const wrap = e.currentTarget;
-
-    if (aniQuizRenderedSugCount < aniQuizFilteredNames.length && wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 40) {
-        aniQuizAppendSuggestionBatch(wrap, document.getElementById("quiz-answer"), aniQuizRenderedSugCount + ANI_QUIZ_SUG_BATCH_SIZE);
-    }
-
+    if (aniQuizRenderedSugCount < aniQuizFilteredNames.length && wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 40) aniQuizAppendSuggestionBatch(wrap, aniQuizRenderedSugCount + ANI_QUIZ_SUG_BATCH_SIZE);
 }, {passive: true});
 
-document.getElementById("quiz-answer").addEventListener("keydown", e => {
-    const wrap  = document.getElementById("quiz-suggestions");
+aniQuizDom.answerInput.addEventListener("keydown", e => {
+    const wrap  = aniQuizDom.suggestions;
     const total = aniQuizFilteredNames.length;
 
     if (!total || wrap.classList.contains("hidden")) return;
@@ -1112,12 +1474,20 @@ document.getElementById("quiz-answer").addEventListener("keydown", e => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
 
-        aniQuizSuggestionIndex = (aniQuizSuggestionIndex + (e.key === "ArrowDown" ? 1 : -1) + total) % total;
-        if (aniQuizSuggestionIndex >= aniQuizRenderedSugCount) aniQuizAppendSuggestionBatch(wrap, e.currentTarget, aniQuizSuggestionIndex + ANI_QUIZ_SUG_BATCH_SIZE);
+        const prevIndex = aniQuizSuggestionIndex;
 
-        const items = wrap.querySelectorAll("button");
-        items.forEach((b, i) => b.classList.toggle("bg-indigo-100", i === aniQuizSuggestionIndex));
-        items[aniQuizSuggestionIndex]?.scrollIntoView({ block: "nearest" });
+        aniQuizSuggestionIndex = (aniQuizSuggestionIndex + (e.key === "ArrowDown" ? 1 : -1) + total) % total;
+        if (aniQuizSuggestionIndex >= aniQuizRenderedSugCount) aniQuizAppendSuggestionBatch(wrap, aniQuizSuggestionIndex + ANI_QUIZ_SUG_BATCH_SIZE);
+
+        const prevEl = prevIndex >= 0 ? wrap.children[prevIndex] : null;
+        if (prevEl) prevEl.classList.remove("bg-indigo-100", "dark:bg-slate-800");
+
+        const nextEl = wrap.children[aniQuizSuggestionIndex];
+
+        if (nextEl) {
+            nextEl.classList.add("bg-indigo-100", "dark:bg-slate-800");
+            nextEl.scrollIntoView({ block: "nearest" });
+        }
     }
 
     if (e.key === "Escape") {
@@ -1126,20 +1496,22 @@ document.getElementById("quiz-answer").addEventListener("keydown", e => {
     }
 });
 
-document.getElementById("quiz-answer").addEventListener("input", e => {
-    const wrap  = document.getElementById("quiz-suggestions");
+aniQuizDom.answerInput.addEventListener("input", e => {
+    const wrap  = aniQuizDom.suggestions;
     const q     = aniQuizNorm(e.target.value);
 
     aniQuizSuggestionIndex = -1;
 
     if (!q) {
         aniQuizFilteredNames    = [];
-        wrap.innerHTML          = "";
+        aniQuizLastQuery        = "";
+        aniQuizLastMatchedItems = null;
+        wrap.textContent        = "";
 
         wrap.classList.add("hidden");
         return;
     }
 
-    aniQuizFilteredNames = aniQuizRankMatches(aniQuizNames, q);
-    aniQuizRenderSuggestions(wrap, e.target);
+    aniQuizFilteredNames = aniQuizRankMatches(q);
+    aniQuizRenderSuggestions(wrap);
 });

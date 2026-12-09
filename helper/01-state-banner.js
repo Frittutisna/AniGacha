@@ -35,7 +35,7 @@ const RARITIES = [{
     color       : "Blue",
     dist        : 0.04,
     spawn       : 0.02,
-    sparkCost   : 175,
+    sparkCost   : 200,
     sellValue   : 32,
     border      : "border-2 border-blue-500",
     badge       : "bg-blue-600 text-white",

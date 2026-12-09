@@ -1,9 +1,10 @@
-# AniGacha v0.d.1-rc
+# AniGacha v0.d.2-rc
 
 **AniGacha** is an anime character gacha website with AMQ, Casino, and Tabi side-games built with static client-side hydration, a full in-memory guest simulation mode, and a server-authoritative Supabase Edge Function backed by Discord OAuth and AniList GraphQL integration
 
 ## Changelogs
 1. Improved Tabi performance
+2. Improved Quiz performance
 
 ## Table of Contents
 
@@ -142,7 +143,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>1</td>
             <td>0.25</td>
             <td>0.5</td>
-            <td>800</td>
+            <td>600</td>
             <td>128</td>
             <td>64</td>
         </tr>
@@ -152,7 +153,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>2</td>
             <td>0.5</td>
             <td>1</td>
-            <td>400</td>
+            <td>300</td>
             <td>64</td>
             <td>32</td>
         </tr>
@@ -161,7 +162,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>Blue</td>
             <td>4</td>
             <td colspan=2>2</td>
-            <td>200</td>
+            <td>175</td>
             <td>32</td>
             <td>16</td>
             <td rowspan=6 colspan=2>No</td>
@@ -180,7 +181,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>Yellow</td>
             <td>10</td>
             <td colspan=2>8</td>
-            <td>80</td>
+            <td>60</td>
             <td>8</td>
             <td>4</td>
         </tr>
@@ -188,7 +189,7 @@ Characters are divided into **9** rarity tiers. **Standard**, **Themed**, and **
             <td>D</td>
             <td>Orange</td>
             <td colspan=3>16</td>
-            <td>40</td>
+            <td>30</td>
             <td>4</td>
             <td>3</td>
         </tr>

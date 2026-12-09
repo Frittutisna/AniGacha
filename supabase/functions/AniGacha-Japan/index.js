@@ -10,7 +10,7 @@ const RARITIES = [
     {tier: "SSR",   spawn: 0.00125, sparkCost: 1000,    sellValue: 256},
     {tier: "SR",    spawn: 0.00250, sparkCost: 600,     sellValue: 128},
     {tier: "S",     spawn: 0.00500, sparkCost: 300,     sellValue: 64},
-    {tier: "A",     spawn: 0.02000, sparkCost: 175,     sellValue: 32},
+    {tier: "A",     spawn: 0.02000, sparkCost: 200,     sellValue: 32},
     {tier: "B",     spawn: 0.04000, sparkCost: 100,     sellValue: 16},
     {tier: "C",     spawn: 0.08000, sparkCost: 60,      sellValue: 8},
     {tier: "D",     spawn: 0.16000, sparkCost: 30,      sellValue: 4},
@@ -129,7 +129,26 @@ function getGameData() {
 
 const QUIZ_DATA_URL         = "https://frittutisna.github.io/AniGacha/supabase/functions/AniGacha-Japan/quiz-data.json";
 const AMQ_AUDIO_PREFIX      = "https://naedist.animemusicquiz.com/";
-const QUIZ_CAT_MAP          = ["op", "ed", "in"];
+const QUIZ_CAT_BITS         = {op: 1, ed: 2, in: 4};
+const QUIZ_VINTAGE_POINTS   = [1980, 1985, 1990, 1995, 2000, 2005, 2010, 2015, 2020, 2025];
+const QUIZ_DIFF_POINTS      = [20, 25, 30, 35, 40, 45, 50, 55, 60];
+const cachedQuizPools       = new Map();
+
+const QUIZ_MISSIONS = {
+    played20    : {reward: 10, ready: p => p.songsPlayed            >=  20},
+    played40    : {reward: 10, ready: p => p.songsPlayed            >=  40},
+    correct10   : {reward: 10, ready: p => p.correct                >=  10},
+    correct20   : {reward: 10, ready: p => p.correct                >=  20},
+    streak5     : {reward: 10, ready: p => p.bestStreak             >=  5},
+    streak10    : {reward: 10, ready: p => p.bestStreak             >=  10},
+    acc25       : {reward: 10, ready: p => (p.bestRoundPct || 0)    >=  25},
+    acc50       : {reward: 10, ready: p => (p.bestRoundPct || 0)    >=  50},
+    chanting    : {reward: 10, ready: p => p.chantingCorrect        >=  1},
+    shorttime   : {reward: 10, ready: p => p.shortTimeQuiz          === true},
+    entry       : {reward: 10, ready: p => p.entryQuiz              === true},
+    alloptions  : {reward: 10, ready: p => p.allOptionsQuiz         === true}
+};
+
 let cachedQuizSongs         = null;
 let quizSongsLoadPromise    = null;
 
@@ -144,16 +163,22 @@ function getQuizSongsMeta() {
 
             const parsed    = await res.json();
             const rawSongs  = Array.isArray(parsed?.songs) ? parsed.songs : [];
+            const list      = new Array(rawSongs.length);
 
-            cachedQuizSongs = rawSongs.map(([audioSuffix, romaji, english, alts, catCode, chanting, year, difficulty, type, song, artist_raw]) => ({
-                video_url       : audioSuffix.startsWith("http") ? audioSuffix : AMQ_AUDIO_PREFIX + audioSuffix,
-                romaji, english, alts,
-                category        : QUIZ_CAT_MAP[catCode] || "op",
-                chanting        : chanting === 1,
-                year, difficulty,
-                start_sample    : 0,
-                type, song, artist_raw
-            }));
+            for (let i = 0; i < rawSongs.length; i++) {
+                const [audioSuffix, romaji, english, alts, catCode, chanting, year, difficulty] = rawSongs[i];
+
+                list[i] = {
+                    video_url   : audioSuffix.startsWith("http") ? audioSuffix : AMQ_AUDIO_PREFIX + audioSuffix,
+                    romaji, english, alts,
+                    catBit      : catCode   === 1 ? 2 : catCode === 2 ? 4 : 1,
+                    chanting    : chanting  === 1,
+                    year, difficulty
+                };
+            }
+
+            cachedQuizSongs = list;
+            cachedQuizPools.clear();
 
             return cachedQuizSongs;
         } catch (error) {
@@ -192,18 +217,16 @@ function validateQuizSettings(settings) {
     const vintageMax    = settings.vintageMax   == null ? null : Number(settings.vintageMax);
     const diffMin       = settings.diffMin      == null ? null : Number(settings.diffMin);
     const diffMax       = settings.diffMax      == null ? null : Number(settings.diffMax);
-    const vintagePoints = [1980, 1985, 1990, 1995, 2000, 2005, 2010, 2015, 2020, 2025];
-    const diffPoints    = [20, 25, 30, 35, 40, 45, 50, 55, 60];
 
     if (
-        (vintageMin !== null && !vintagePoints.includes(vintageMin)) ||
-        (vintageMax !== null && !vintagePoints.includes(vintageMax)) ||
+        (vintageMin !== null && !QUIZ_VINTAGE_POINTS.includes(vintageMin)) ||
+        (vintageMax !== null && !QUIZ_VINTAGE_POINTS.includes(vintageMax)) ||
         (vintageMin !== null && vintageMax !== null && vintageMin >= vintageMax)
     ) throw new Error("Invalid vintage range");
 
     if (
-        (diffMin !== null && !diffPoints.includes(diffMin)) ||
-        (diffMax !== null && !diffPoints.includes(diffMax)) ||
+        (diffMin !== null && !QUIZ_DIFF_POINTS.includes(diffMin)) ||
+        (diffMax !== null && !QUIZ_DIFF_POINTS.includes(diffMax)) ||
         (diffMin !== null && diffMax !== null && diffMin >= diffMax)
     ) throw new Error("Invalid difficulty range");
 
@@ -215,24 +238,50 @@ function validateQuizSettings(settings) {
     };
 }
 
-function getFilteredServerQuizSongs(settings, songs) {return songs.filter(song => {
-    if (!settings.categories.includes(song.category))                           return false;
-    if (!settings.chanting && song.chanting)                                    return false;
+function getFilteredServerQuizSongs(settings, songs) {
+    let catMask = 0;
+    for (let i = 0; i < settings.categories.length; i++) catMask |= (QUIZ_CAT_BITS[settings.categories[i]] || 0);
 
-    if (settings.vintageMin !== null || settings.vintageMax !== null) {
-        if (song.year === null)                                                 return false;
-        if (settings.vintageMin !== null && song.year < settings.vintageMin)    return false;
-        if (settings.vintageMax !== null && song.year >= settings.vintageMax)   return false;
+    const cacheKey = `${catMask}|${settings.chanting ? 1 : 0}|${settings.vintageMin ?? ""}|${settings.vintageMax ?? ""}|${settings.diffMin ?? ""}|${settings.diffMax ?? ""}`;
+
+    const cached = cachedQuizPools.get(cacheKey);
+    if (cached) return cached;
+
+    const vMin          = settings.vintageMin;
+    const vMax          = settings.vintageMax;
+    const dMin          = settings.diffMin;
+    const dMax          = settings.diffMax;
+    const checkVintage  = vMin !== null || vMax !== null;
+    const checkDiff     = dMin !== null || dMax !== null;
+    const allowChanting = settings.chanting;
+    const pool          = [];
+
+    for (let i = 0; i < songs.length; i++) {
+        const song = songs[i];
+
+        if ((song.catBit & catMask) === 0)      continue;
+        if (!allowChanting && song.chanting)    continue;
+
+        if (checkVintage) {
+            if (song.year === null)                 continue;
+            if (vMin !== null && song.year <  vMin) continue;
+            if (vMax !== null && song.year >= vMax) continue;
+        }
+
+        if (checkDiff) {
+            if (song.difficulty === null)                   continue;
+            if (dMin !== null && song.difficulty <  dMin)   continue;
+            if (dMax !== null && song.difficulty >= dMax)   continue;
+        }
+
+        pool.push(song);
     }
 
-    if (settings.diffMin !== null || settings.diffMax !== null) {
-        if (song.difficulty === null)                                           return false;
-        if (settings.diffMin !== null && song.difficulty < settings.diffMin)    return false;
-        if (settings.diffMax !== null && song.difficulty >= settings.diffMax)   return false;
-    }
+    if (cachedQuizPools.size >= 64) cachedQuizPools.clear();
+    cachedQuizPools.set(cacheKey, pool);
 
-    return true;
-})}
+    return pool;
+}
 
 async function fetchAnilistUserAnimeIds(username) {
     const query = `
@@ -537,6 +586,58 @@ serve(async (req) => {
             }
         })}
 
+        if (action === "QUIZ_MISSION_PROGRESS") throw new Error("Client-submitted quiz mission progress is disabled");
+
+        if (action === "QUIZ_START") {
+            const settings  = validateQuizSettings(body.settings);
+            const allSongs  = await getQuizSongsMeta();
+            const pool      = getFilteredServerQuizSongs(settings, allSongs);
+
+            if (pool.length < 100) throw new Error("Quiz pool must include at least 100 valid songs");
+
+            const len       = pool.length;
+            const swaps     = new Map();
+            const selected  = [];
+            const seenSongs = new Set();
+
+            for (let i = 0; i < len && selected.length < settings.count; i++) {
+                const j     = i + Math.floor(Math.random() * (len - i));
+                const idxJ  = swaps.get(j) ?? j;
+                const idxI  = swaps.get(i) ?? i;
+
+                swaps.set(j, idxI);
+                const song = pool[idxJ];
+
+                const sig = [song.romaji, song.english, ...song.alts].filter(Boolean).sort().join("|");
+                if (seenSongs.has(sig)) continue;
+
+                seenSongs.add(sig);
+                selected.push(song);
+            }
+
+            const privateSongs  = selected.map(song => ({video_url: song.video_url, acceptedAnswers: [song.romaji, song.english, ...song.alts].filter(Boolean), chanting: song.chanting}));
+            const expiresAt     = new Date(Date.now() + 120 * 60 * 1000).toISOString();
+
+            const {data: session, error} = await adminClient.from("quiz_sessions").insert({
+                user_id     : userId,
+                quiz_date   : getJSTDateString(),
+                settings,
+                songs       : privateSongs,
+                expires_at  : expiresAt
+            }).select("id").single();
+
+            if (error || !session) {
+                console.error("Quiz session creation failed:", error);
+                throw new Error("Could not create quiz session");
+            }
+
+            return new Response(JSON.stringify({
+                quizId      : session.id,
+                songUrls    : selected.map(song => song.video_url),
+                expiresAt
+            }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
+        }
+
         const [gameData, { data: existing, error: loadError }] = await Promise.all([
             getGameData(),
 
@@ -725,75 +826,6 @@ serve(async (req) => {
             return new Response(JSON.stringify({save: clientSave, dailyBanners: bannerPayload}), {headers: {...corsHeaders, "Content-Type": "application/json"}});
         }
 
-        const QUIZ_MISSIONS = {
-            played20    : {reward: 10, ready: p => p.songsPlayed            >=  20},
-            played40    : {reward: 10, ready: p => p.songsPlayed            >=  40},
-            correct10   : {reward: 10, ready: p => p.correct                >=  10},
-            correct20   : {reward: 10, ready: p => p.correct                >=  20},
-            streak5     : {reward: 10, ready: p => p.bestStreak             >=  5},
-            streak10    : {reward: 10, ready: p => p.bestStreak             >=  10},
-            acc25       : {reward: 10, ready: p => (p.bestRoundPct || 0)    >=  25},
-            acc50       : {reward: 10, ready: p => (p.bestRoundPct || 0)    >=  50},
-            chanting    : {reward: 10, ready: p => p.chantingCorrect        >=  1},
-            shorttime   : {reward: 10, ready: p => p.shortTimeQuiz          === true},
-            entry       : {reward: 10, ready: p => p.entryQuiz              === true},
-            alloptions  : {reward: 10, ready: p => p.allOptionsQuiz         === true}
-        };
-
-        if (action === "QUIZ_START") {
-            const settings  = validateQuizSettings(body.settings);
-            const allSongs  = await getQuizSongsMeta();
-            const pool      = getFilteredServerQuizSongs(settings, allSongs);
-
-            if (pool.length < 100) throw new Error("Quiz pool must include at least 100 valid songs");
-
-            for (let i = pool.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [pool[i], pool[j]] = [pool[j], pool[i]];
-            }
-
-            const selected  = [];
-            const seenSongs = new Set();
-
-            for (const song of pool) {
-                const sig = [song.romaji, song.english, ...song.alts].filter(Boolean).sort().join("|");
-                if (seenSongs.has(sig)) continue;
-
-                seenSongs.add(sig);
-                selected.push(song);
-
-                if (selected.length === settings.count) break;
-            }
-
-            const privateSongs  = selected.map(song => ({video_url: song.video_url, acceptedAnswers: [song.romaji, song.english, ...song.alts].filter(Boolean), chanting: song.chanting}));
-            const expiresAt     = new Date(Date.now() + 120 * 60 * 1000).toISOString();
-
-            const {data: session, error} = await adminClient
-                .from("quiz_sessions")
-                .insert({
-                    user_id     : userId,
-                    quiz_date   : dailyBanners.jstDate,
-                    settings,
-                    songs       : privateSongs,
-                    expires_at  : expiresAt
-                })
-                .select("id")
-                .single();
-
-            if (error || !session) {
-                console.error("Quiz session creation failed:", error);
-                throw new Error("Could not create quiz session");
-            }
-
-            return new Response(JSON.stringify({
-                quizId      : session.id,
-                songUrls    : selected.map(song => song.video_url),
-                expiresAt
-            }), {headers: {...corsHeaders, "Content-Type": "application/json"}});
-        }
-
-        if (action === "QUIZ_MISSION_PROGRESS") throw new Error("Client-submitted quiz mission progress is disabled");
-
         if (action === "QUIZ_COMPLETE") {
             const quizId = String(body.quizId || "");
             if (!/^[0-9a-f-]{36}$/i.test(quizId)) throw new Error("Invalid quiz session");
@@ -876,17 +908,14 @@ serve(async (req) => {
                 const timeM     = sound === 20 && extra === 0 ? 1 : sound === 15 && extra === 0 ? 1.2 : sound === 5 && extra === 0 ? 1.6 : sound === 2 && extra === 8 ? 1.4 : null;
 
                 if (timeM === null) throw new Error("Invalid quiz time control");
-                const VINTAGE_CHECKPOINTS = [1980, 1985, 1990, 1995, 2000, 2005, 2010, 2015, 2020, 2025];
 
-                const vMin = settings.vintageMin;
-                const vMax = settings.vintageMax;
-                const dMin = settings.diffMin;
-                const dMax = settings.diffMax;
-
-                const vStart    = vMin === null ? 0                                 : VINTAGE_CHECKPOINTS.indexOf(vMin) + 1;
-                const vEnd      = vMax === null ? VINTAGE_CHECKPOINTS.length + 1    : VINTAGE_CHECKPOINTS.indexOf(vMax) + 1;
-                const vintageM  = Math.max(0.5, Number((1 - (11 - (vEnd - vStart)) * 0.05).toFixed(2)));
-
+                const vMin              = settings.vintageMin;
+                const vMax              = settings.vintageMax;
+                const dMin              = settings.diffMin;
+                const dMax              = settings.diffMax;
+                const vStart            = vMin === null ? 0                                 : QUIZ_VINTAGE_POINTS.indexOf(vMin) + 1;
+                const vEnd              = vMax === null ? QUIZ_VINTAGE_POINTS.length + 1    : QUIZ_VINTAGE_POINTS.indexOf(vMax) + 1;
+                const vintageM          = Math.max(0.5, Number((1 - (11 - (vEnd - vStart)) * 0.05).toFixed(2)));
                 const dLowerSteps       = dMin === null ? 0 : (dMin - 20) / 5 + 1;
                 const dUpperSteps       = dMax === null ? 9 : (dMax - 20) / 5;
                 const diffM             = Math.max(0.25, Number((2 - (dLowerSteps + dUpperSteps) * 0.25).toFixed(2)));
@@ -927,10 +956,12 @@ serve(async (req) => {
                     settings.diffMax    === null
                 );
 
-                let missionReward = 0;
+                let missionReward   = 0;
+                const claimedSet    = new Set(daily.claimedMissions);
 
                 for (const [missionId, mission] of Object.entries(QUIZ_MISSIONS)) {
-                    if (!daily.claimedMissions.includes(missionId) && mission.ready(progress) && daily.missionEarned + mission.reward <= 120) {
+                    if (!claimedSet.has(missionId) && mission.ready(progress) && daily.missionEarned + mission.reward <= 120) {
+                        claimedSet.add(missionId);
                         daily.claimedMissions.push(missionId);
 
                         daily.missionEarned += mission.reward;
@@ -980,23 +1011,8 @@ serve(async (req) => {
             }
         } else if (action === "QUIZ_CLAIM_MISSION") {
             const missionId = String(body.missionId || "");
+            const mission   = QUIZ_MISSIONS[missionId];
 
-            const missions = {
-                played20    : {reward: 10, ready: p => p.songsPlayed            >=  20},
-                played40    : {reward: 10, ready: p => p.songsPlayed            >=  40},
-                correct10   : {reward: 10, ready: p => p.correct                >=  10},
-                correct20   : {reward: 10, ready: p => p.correct                >=  20},
-                streak5     : {reward: 10, ready: p => p.bestStreak             >=  5},
-                streak10    : {reward: 10, ready: p => p.bestStreak             >=  10},
-                acc25       : {reward: 10, ready: p => (p.bestRoundPct || 0)    >=  25},
-                acc50       : {reward: 10, ready: p => (p.bestRoundPct || 0)    >=  50},
-                chanting    : {reward: 10, ready: p => p.chantingCorrect        >=  1},
-                shorttime   : {reward: 10, ready: p => p.shortTimeQuiz          === true},
-                entry       : {reward: 10, ready: p => p.entryQuiz              === true},
-                alloptions  : {reward: 10, ready: p => p.allOptionsQuiz         === true}
-            };
-
-            const mission = missions[missionId];
             if (!mission) throw new Error("Unknown quiz mission");
 
             const daily = save.quizDaily;
