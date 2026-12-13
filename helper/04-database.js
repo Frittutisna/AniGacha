@@ -108,6 +108,7 @@ async function initDatabase() {
         characterPool       = chars;
         characterMap        = charMap;
         animeToCharKeys     = byAnime;
+        allAnimesMap        = hydratedAnimes;
         clientGlobalBuckets = buckets;
 
         rebuildAnilistEligibleKeys(true);

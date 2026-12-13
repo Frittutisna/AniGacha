@@ -2767,7 +2767,7 @@ serve(async (req) => {
                     for (const candidate of gameData.charMap.values()) {
                         if (candidate.charIdx <= charIdx || (String(candidate.name || "").trim().toLowerCase() !== normTargetName)) continue;
 
-                        const sharesScope = hasFranchise || candidate.animeId === char.animeId || [candidate.romaji, candidate.english].filter(Boolean).some(t => targetAnimeTitles.has(t.trim().toLowerCase()));
+                        const sharesScope = hasFranchise || candidate.animeId === char.animeId || (char.rootAnimeId && candidate.rootAnimeId === char.rootAnimeId) || [candidate.romaji, candidate.english].filter(Boolean).some(t => targetAnimeTitles.has(t.trim().toLowerCase()));
                         if (sharesScope && checkPromptRule(prompt, candidate, candidate.charIdx)) charIdx = candidate.charIdx;
                     }
 

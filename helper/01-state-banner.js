@@ -117,6 +117,7 @@ RARITIES.forEach(r => {r.tierLower = r.tier.toLowerCase()});
 let characterPool               = [];
 let characterMap                = new Map();
 let animeToCharKeys             = new Map();
+let allAnimesMap                = new Map();
 let clientGlobalBuckets         = null;
 let clientAnilistEligibleVer    = 0;
 let lastAnilistSignature        = "";

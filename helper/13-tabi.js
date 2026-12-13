@@ -191,11 +191,12 @@ const TABI_ERA_LABELS = {
 
 function tabiFormatEra(title) {return TABI_ERA_LABELS[title] || `${title}`}
 
-const tabiTierTableCache    = new Map();
-let tabiAnimeMap            = new Map();
-let tabiWarmPromise         = null;
-let tabiCharsByNormName     = null;
-let tabiAnimesByNormTitle   = null;
+const tabiTierTableCache        = new Map();
+let tabiAnimeMap                = new Map();
+let tabiWarmPromise             = null;
+let tabiCharsByNormName         = null;
+let tabiAnimesByNormTitle       = null;
+let tabiAllAnimesByNormTitle    = null;
 
 function tabiBuildAnimeCatalog() {
     if (tabiAnimeCatalog.length > 0 || !characterPool.length) return;
@@ -230,8 +231,9 @@ function tabiBuildAnimeCatalog() {
         tabiAnimeMap.set(entry.animeId, entry);
     }
 
-    tabiCharsByNormName     = null;
-    tabiAnimesByNormTitle   = null;
+    tabiCharsByNormName         = null;
+    tabiAnimesByNormTitle       = null;
+    tabiAllAnimesByNormTitle    = null;
 
     tabiTierTableCache.clear();
 }
@@ -1289,11 +1291,6 @@ function tabiUpdateTimerBars(remaining) {
     }
 }
 
-function tabiAddTimerSeconds(seconds) {
-    if (tabiTimerRaf === null || !tabiActiveQuestionKey) return;
-    tabiTimerTotalSec += seconds;
-}
-
 function tabiStopTimer() {
     if (tabiTimerRaf !== null) {
         cancelAnimationFrame(tabiTimerRaf);
@@ -1670,10 +1667,16 @@ function tabiRender() {
     stepLogEl.classList.toggle("hidden", logHTML.trim() === "");
 
     const inputEl = document.getElementById("tabi-answer-input");
+    const backBtn = document.getElementById("tabi-disambig-back-btn");
     const sugWrap = document.getElementById("tabi-suggestions");
 
     inputEl.placeholder = (!isDisambig && tabiIsLexicalPrompt(prompt)) ? "Auto-Complete Available" : "Dropdown Available";
     inputEl.disabled    = tabiBusy;
+
+    if (backBtn) {
+        backBtn.classList.toggle("hidden", !isDisambig);
+        backBtn.disabled = tabiBusy;
+    }
 
     if (sugWrap) {
         sugWrap.innerHTML = "";
@@ -1687,7 +1690,7 @@ function tabiRender() {
     if (!tabiBusy) {
         if (tabiActiveQuestionKey !== qKey) {
             tabiQuestionReadyAt = performance.now();
-            const initialLimit  = TIME_LIMIT + (tabiIsMultiComponentPrompt(prompt) ? EXTRA_TIME_BONUS : 0);
+            const initialLimit  = TIME_LIMIT + (tabiIsMultiComponentPrompt(prompt) ? EXTRA_TIME_BONUS : 0) + (tabiNeedsDisambig(prompt) ? EXTRA_TIME_BONUS : 0);
 
             tabiStartQuestionTimer(qKey, initialLimit);
         }
@@ -1903,6 +1906,8 @@ function tabiHasFranchiseComponent(prompt) {
     return Boolean(prompt.franchise) || String(prompt.rule || "").includes("FRANCHISE");
 }
 
+function tabiNeedsDisambig(prompt) {return Boolean(prompt && prompt.kind === "PERSON" && !tabiHasFranchiseComponent(prompt))}
+
 function tabiEnsureCharNormIndex() {
     if (tabiCharsByNormName) return tabiCharsByNormName;
     const map = new Map();
@@ -1968,6 +1973,50 @@ function tabiEnsureAnimeNormIndex() {
     return map;
 }
 
+function tabiEnsureAllAnimeNormIndex() {
+    if (tabiAllAnimesByNormTitle) return tabiAllAnimesByNormTitle;
+    const map = new Map();
+
+    const addEntry = (animeId, rootAnimeId, romaji, english) => {
+        const entry = {animeId, rootAnimeId: rootAnimeId || animeId, romaji, english};
+        const normR = tabiNormalizeText(romaji);
+        const normE = tabiNormalizeText(english);
+
+        if (normR) {
+            let bucket = map.get(normR);
+
+            if (!bucket) {
+                bucket = [];
+                map.set(normR, bucket);
+            }
+
+            bucket.push(entry);
+        }
+
+        if (normE && normE !== normR) {
+            let bucket = map.get(normE);
+
+            if (!bucket) {
+                bucket = [];
+                map.set(normE, bucket);
+            }
+
+            bucket.push(entry);
+        }
+    };
+
+    if (typeof allAnimesMap !== "undefined" && allAnimesMap.size > 0) for (const [animeId, a] of allAnimesMap.entries()) addEntry(animeId, a.rootAnimeId, a.animeRomaji, a.animeEnglish);
+    else {
+        for (let i = 0; i < tabiAnimeCatalog.length; i++) {
+            const a = tabiAnimeCatalog[i];
+            addEntry(a.animeId, a.animeId, a.romaji, a.english);
+        }
+    }
+
+    tabiAllAnimesByNormTitle = map;
+    return map;
+}
+
 function tabiFindMatchingCharacters(rawInput, prompt) {
     const q = tabiNormalizeText(rawInput);
     if (!q || !prompt || prompt.kind !== "PERSON") return [];
@@ -2003,6 +2052,17 @@ function tabiFindDisambigCharacter(rawAnimeInput, candidates) {
     const q = tabiNormalizeText(rawAnimeInput);
     if (!q || !Array.isArray(candidates) || !candidates.length) return null;
 
+    const matchedAnimes     = tabiEnsureAllAnimeNormIndex().get(q) || [];
+    const matchedAnimeIds   = new Set();
+    const matchedRootIds    = new Set();
+
+    for (let i = 0; i < matchedAnimes.length; i++) {
+        const a = matchedAnimes[i];
+
+        if (a.animeId)      matchedAnimeIds .add(a.animeId);
+        if (a.rootAnimeId)  matchedRootIds  .add(a.rootAnimeId);
+    }
+
     let best    = null;
     let bestIdx = -1;
 
@@ -2013,7 +2073,15 @@ function tabiFindDisambigCharacter(rawAnimeInput, candidates) {
         const t1    = anime     ? anime.romaji                  : c.animeRomaji;
         const t2    = anime     ? anime.english                 : c.animeEnglish;
 
-        if (tabiNormalizeText(t1) !== q && tabiNormalizeText(t2) !== q) continue;
+        const cRootId = c.rootAnimeId || c.animeId;
+
+        const isMatch =
+            (c.animeId && matchedAnimeIds   .has(c.animeId))    ||
+            (cRootId   && matchedRootIds    .has(cRootId))      ||
+            (c.animeId && matchedRootIds    .has(c.animeId))    ||
+            tabiNormalizeText(t1) === q || tabiNormalizeText(t2) === q;
+
+        if (!isMatch) continue;
         const idx = c._tabiIdx ?? characterPool.findIndex(x => x.uniqueKey === c.uniqueKey);
 
         if (idx >= bestIdx) {
@@ -2023,6 +2091,19 @@ function tabiFindDisambigCharacter(rawAnimeInput, candidates) {
     }
 
     return best ? best.uniqueKey : null;
+}
+
+function tabiCancelDisambig() {
+    if (tabiBusy || !tabiDisambigState) return;
+
+    tabiDisambigState   = null;
+    tabiQuestionReadyAt = performance.now();
+
+    const inputEl = document.getElementById("tabi-answer-input");
+    if (inputEl) inputEl.value = "";
+
+    tabiHideSuggestions ();
+    tabiRender          ();
 }
 
 async function tabiSubmitAnswer(timedOut = false) {
@@ -2064,7 +2145,6 @@ async function tabiSubmitAnswer(timedOut = false) {
                         candidates  : matches
                     };
 
-                    tabiAddTimerSeconds(EXTRA_TIME_BONUS);
                     tabiQuestionReadyAt = performance.now();
 
                     const inputEl = document.getElementById("tabi-answer-input");
@@ -2169,8 +2249,9 @@ async function tabiSubmitAnswer(timedOut = false) {
     tabiRender();
 }
 
-document.getElementById("tabi-start-btn")?.addEventListener("click", tabiHandleStart);
-document.getElementById("tabi-train-btn")?.addEventListener("click", tabiHandleTrainStart);
+document.getElementById("tabi-start-btn")?.         addEventListener("click", tabiHandleStart);
+document.getElementById("tabi-train-btn")?.         addEventListener("click", tabiHandleTrainStart);
+document.getElementById("tabi-disambig-back-btn")?. addEventListener("click", tabiCancelDisambig);
 
 function tabiHandleTierToggleClick(e) {
     const btn = e.target.closest(".tabi-log-toggle");
@@ -2327,13 +2408,13 @@ function tabiHideSuggestions() {
     tabiRenderedSugCount    = 0;
 }
 
-const tabiCandidatePoolCache    = {PERSON: null, WORK: null};
+const tabiCandidatePoolCache    = {PERSON: null, WORK: null, DISAMBIG: null};
 const tabiTitleCollator         = typeof Intl !== "undefined" ? new Intl.Collator() : null;
 
 function tabiCompareTitles(a, b) {return tabiTitleCollator ? tabiTitleCollator.compare(a, b) : a.localeCompare(b)}
 
 function tabiGetCandidatePool(prompt) {
-    const kind = tabiDisambigState ? "WORK" : prompt.kind;
+    const kind = tabiDisambigState ? "DISAMBIG" : prompt.kind;
     if (tabiCandidatePoolCache[kind]) return tabiCandidatePoolCache[kind];
 
     const seen = new Set();
@@ -2376,6 +2457,61 @@ function tabiGetCandidatePool(prompt) {
         }
 
         if (normMap) tabiCharsByNormName = normMap;
+    } else if (kind === "DISAMBIG") {
+        const buildNormMap  = !tabiAllAnimesByNormTitle;
+        const normMap       = buildNormMap ? new Map() : null;
+
+        const processAnime = (animeId, rootAnimeId, romaji, english) => {
+            const entry = normMap ? {animeId, rootAnimeId: rootAnimeId || animeId, romaji, english} : null;
+            const normR = tabiNormalizeText(romaji);
+            const normE = tabiNormalizeText(english);
+
+            if (normR) {
+                if (normMap) {
+                    let bucket = normMap.get(normR);
+
+                    if (!bucket) {
+                        bucket = [];
+                        normMap.set(normR, bucket);
+                    }
+
+                    bucket.push(entry);
+                }
+
+                if (!seen.has(normR)) {
+                    seen.add    (normR);
+                    list.push   ({title: romaji, norm: normR});
+                }
+            }
+
+            if (normE && normE !== normR) {
+                if (normMap) {
+                    let bucket = normMap.get(normE);
+
+                    if (!bucket) {
+                        bucket = [];
+                        normMap.set(normE, bucket);
+                    }
+
+                    bucket.push(entry);
+                }
+
+                if (!seen.has(normE)) {
+                    seen.add    (normE);
+                    list.push   ({title: english, norm: normE});
+                }
+            }
+        };
+
+        if (typeof allAnimesMap !== "undefined" && allAnimesMap.size > 0) for (const [animeId, a] of allAnimesMap.entries()) processAnime(animeId, a.rootAnimeId, a.animeRomaji, a.animeEnglish);
+        else {
+            for (let i = 0; i < tabiAnimeCatalog.length; i++) {
+                const a = tabiAnimeCatalog[i];
+                processAnime(a.animeId, a.animeId, a.romaji, a.english);
+            }
+        }
+
+        if (normMap) tabiAllAnimesByNormTitle = normMap;
     } else {
         const buildNormMap  = !tabiAnimesByNormTitle;
         const normMap       = buildNormMap ? new Map() : null;
@@ -2579,6 +2715,12 @@ document.getElementById("tabi-answer-input")?.addEventListener("keydown", (e) =>
 
             return;
         }
+    } else if (e.key === "Escape" && tabiDisambigState) {
+        e.preventDefault    ();
+        e.stopPropagation   ();
+        tabiCancelDisambig  ();
+
+        return;
     }
 
     if (e.key === "Enter") {
